@@ -64,7 +64,10 @@ export default class AugmentReview extends View {
           this.error = (res.stderr || res.stdout || "加载到期卡片失败").trim();
         }
       } catch (err) {
-        this.error = String(err?.message ?? err);
+        const msg = String(err?.message ?? err);
+        this.error = /not found|enoent|cannot start|program not found/i.test(msg)
+          ? "未找到 augment 命令，请先安装：uv tool install git+https://github.com/brick-pid/augment"
+          : msg;
       } finally {
         this.loading = false;
         cx.notify();
@@ -111,7 +114,10 @@ export default class AugmentReview extends View {
           this.error = null;
         }
       } catch (err) {
-        this.error = String(err?.message ?? err);
+        const msg = String(err?.message ?? err);
+        this.error = /not found|enoent|cannot start|program not found/i.test(msg)
+          ? "未找到 augment 命令，请先安装：uv tool install git+https://github.com/brick-pid/augment"
+          : msg;
       } finally {
         this.submitting = false;
         cx.notify();

@@ -1,9 +1,12 @@
-// Augment quest map sidebar: renders the quest tree & due cards counter,
-// watches ~/.local/share/augment for changes, and invokes `augment` CLI on clicks.
+// Augment quest map sidebar (cross-platform: macOS, Linux, Windows):
+// renders the quest tree & due cards counter, watches Augment's resolved data directory,
+// and invokes the `augment` CLI on clicks.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { exec, home, run, theme, watchFolder, checking, window, notify } from "herdr";
+import { exec, run, theme, watchFolder, checking, window, notify } from "herdr";
+
+const INSTALL_CMD = "uv tool install git+https://github.com/brick-pid/augment";
 
 const STATUS_META = {
   todo: { icon: "○", label: "待开始", tone: "dim" },
@@ -21,10 +24,15 @@ const FILTERS = [
   { id: "done", label: "已通关" },
 ];
 
+function isMissingCliError(msg) {
+  return /not found|enoent|cannot start|no such file|program not found/i.test(String(msg ?? ""));
+}
+
 export default class AugmentMap extends View {
   init(_props, cx) {
     this.state = null;
     this.error = null;
+    this.missingCli = false;
     this.loading = false;
     this.switchingId = null;
     this.filter = "all";
@@ -32,6 +40,8 @@ export default class AugmentMap extends View {
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
     this.watchPending = null;
+    this.watchedDir = null;
+    this.watchGen = 0;
     this.closed = false;
 
     try {
@@ -42,7 +52,6 @@ export default class AugmentMap extends View {
     if (checking()) return;
 
     this.refresh(cx);
-    this.startWatch(cx);
     cx.timer.every(15000, (cx) => {
       if (window()?.visible !== false && !this.loading) this.refresh(cx);
     });
@@ -50,32 +59,34 @@ export default class AugmentMap extends View {
 
   async close() {
     this.closed = true;
+    this.watchGen += 1;
     this.watchPending?.cancel();
     this.watchPending = null;
   }
 
-  dataDir() {
-    return `${home()}/.local/share/augment`;
-  }
+  ensureWatch(dir, cx) {
+    if (!dir || this.closed || this.watchedDir === dir) return;
+    this.watchPending?.cancel();
+    this.watchPending = null;
+    this.watchedDir = dir;
+    const gen = ++this.watchGen;
 
-  startWatch(cx) {
-    const dir = this.dataDir();
     cx.spawn(async (cx) => {
-      while (!this.closed) {
+      while (!this.closed && this.watchGen === gen) {
         try {
           this.watchPending = watchFolder(dir);
           const changed = await this.watchPending;
           this.watchPending = null;
-          if (this.closed) break;
+          if (this.closed || this.watchGen !== gen) break;
           if (Array.isArray(changed) && changed.length > 0) {
             await cx.sleep(120);
-            if (!this.closed) this.refresh(cx);
+            if (!this.closed && this.watchGen === gen) this.refresh(cx);
           } else {
             await cx.sleep(1000);
           }
         } catch {
           this.watchPending = null;
-          if (this.closed) break;
+          if (this.closed || this.watchGen !== gen) break;
           await cx.sleep(2500);
         }
       }
@@ -91,11 +102,19 @@ export default class AugmentMap extends View {
         if (res.code === 0 && res.stdout.trim()) {
           this.state = JSON.parse(res.stdout);
           this.error = null;
+          this.missingCli = false;
+          if (this.state?.augment_home) {
+            this.ensureWatch(this.state.augment_home, cx);
+          }
         } else {
-          this.error = (res.stderr || res.stdout || `augment exited ${res.code}`).trim();
+          const msg = (res.stderr || res.stdout || `augment exited ${res.code}`).trim();
+          this.error = msg;
+          this.missingCli = isMissingCliError(msg);
         }
       } catch (err) {
-        this.error = String(err?.message ?? err);
+        const msg = String(err?.message ?? err);
+        this.error = msg;
+        this.missingCli = isMissingCliError(msg);
       } finally {
         this.loading = false;
         cx.notify();
@@ -257,6 +276,8 @@ export default class AugmentMap extends View {
 
   render() {
     const t = theme();
+    const isMac = window()?.platform === "macos";
+    const shortcutHint = isMac ? "⌘⇧A 加题 · ⌘⇧R 复习" : "Ctrl+Shift+A 加题 · R 复习";
     const stats = this.state?.stats ?? {
       due_cards: 0,
       total_cards: 0,
@@ -445,18 +466,31 @@ export default class AugmentMap extends View {
       )
       // Divider
       .child(div().flex_none().h(1).w_full().bg(t.border))
-      // Error state
+      // Error / Missing CLI onboarding state
       .when(Boolean(this.error), (el) =>
         el.child(
-          div()
+          v_flex()
             .flex_none()
             .m(10)
-            .p(8)
-            .rounded(6)
-            .bg(t.blocked + "22")
-            .text_size(11.5)
-            .text_color(t.blocked)
-            .child(`读取状态失败：${this.error}`)
+            .p(10)
+            .gap(6)
+            .rounded(8)
+            .border_1()
+            .border_color(t.blocked + "55")
+            .bg(t.blocked + "1a")
+            .child(
+              div()
+                .text_size(11.5)
+                .font_semibold()
+                .text_color(t.blocked)
+                .child(this.missingCli ? "未检测到 `augment` 命令行" : "读取状态失败")
+            )
+            .child(
+              div()
+                .text_size(11)
+                .text_color(t.foreground)
+                .child(this.missingCli ? `请先安装 CLI 后点右上角 ↻：\n${INSTALL_CMD}` : this.error)
+            )
         )
       )
       // Quest tree list
@@ -478,7 +512,7 @@ export default class AugmentMap extends View {
                     .p(14)
                     .text_size(12)
                     .text_color(t.dim)
-                    .child(checking() ? "Augment 课题树" : "当前筛选下暂无课题"),
+                    .child(checking() ? "Augment 课题树" : this.missingCli ? "" : "当前筛选下暂无课题"),
                 ]
           )
       )
@@ -506,7 +540,7 @@ export default class AugmentMap extends View {
               .justify_between()
               .text_size(10.5)
               .text_color(t.dim)
-              .child("⌘⇧A 加题 · ⌘⇧R 复习")
+              .child(shortcutHint)
               .child(
                 div()
                   .id("am-back-main")

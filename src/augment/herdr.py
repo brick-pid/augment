@@ -1,10 +1,12 @@
-"""Herdr desktop app (`herdr-app`) and `herdr-core` (`hc`) integration."""
+"""Cross-platform Herdr desktop app (`herdr-app`) and `herdr-core` (`hc`) integration."""
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -94,30 +96,72 @@ def herdr_status(runner: RunnerFn = default_runner) -> dict[str, Any] | None:
         return None
 
 
-def ensure_herdr_running(
-    *,
-    timeout: float = 10.0,
-    runner: RunnerFn = default_runner,
-) -> dict[str, Any]:
-    """Ensure Herdr desktop app is running and responsive."""
-    status = herdr_status(runner)
-    if status is None:
-        if shutil.which("herdr-app") is None:
-            raise HerdrError("未找到 `herdr-app`，请先安装 Herdr 桌面版。")
-        app_bundle = Path.home() / "Applications" / "Herdr.app"
-        if app_bundle.exists():
+def _launch_herdr_app(*, platform: str | None = None) -> None:
+    """Launch Herdr desktop app in a platform-appropriate detached manner."""
+    plat = (platform or sys.platform).lower()
+    herdr_bin = shutil.which("herdr-app")
+
+    if plat == "darwin":
+        for app_bundle in (Path.home() / "Applications" / "Herdr.app", Path("/Applications/Herdr.app")):
+            if app_bundle.exists():
+                subprocess.Popen(
+                    ["open", "-a", str(app_bundle)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                return
+        if herdr_bin:
             subprocess.Popen(
-                ["open", "-a", str(app_bundle)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        else:
-            subprocess.Popen(
-                ["herdr-app"],
+                [herdr_bin],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
+            return
+        raise HerdrError("未找到 `herdr-app` 或 Herdr.app，请先从 https://herdr.dev 安装 Herdr 桌面版。")
+
+    if plat.startswith("win"):
+        exe = herdr_bin
+        if not exe:
+            local_appdata = os.environ.get("LOCALAPPDATA")
+            if local_appdata:
+                candidate = Path(local_appdata) / "Programs" / "herdr-app" / "herdr-app.exe"
+                if candidate.exists():
+                    exe = str(candidate)
+        if not exe:
+            raise HerdrError("未找到 `herdr-app`，请先从 https://herdr.dev 安装 Herdr 桌面版。")
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        )
+        subprocess.Popen(
+            [exe],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+        return
+
+    # Linux and other Unix platforms
+    if not herdr_bin:
+        raise HerdrError("未找到 `herdr-app`，请先从 https://herdr.dev 安装 Herdr 桌面版。")
+    subprocess.Popen(
+        [herdr_bin],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def ensure_herdr_running(
+    *,
+    timeout: float = 10.0,
+    runner: RunnerFn = default_runner,
+    platform: str | None = None,
+) -> dict[str, Any]:
+    """Ensure Herdr desktop app is running and responsive."""
+    status = herdr_status(runner)
+    if status is None:
+        _launch_herdr_app(platform=platform)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             time.sleep(0.4)
@@ -125,7 +169,7 @@ def ensure_herdr_running(
             if status is not None:
                 break
         if status is None:
-            raise HerdrError("启动 Herdr 桌面版超时，请先手动打开 Herdr.app 后重试。")
+            raise HerdrError("启动 Herdr 桌面版超时，请先手动打开 Herdr 后重试。")
 
     overlays = status.get("overlays") or []
     if "frame-welcome" in overlays:
@@ -134,8 +178,37 @@ def ensure_herdr_running(
     return status
 
 
+def platform_keybindings(
+    source_keys: dict[str, Any],
+    *,
+    platform: str | None = None,
+) -> dict[str, Any]:
+    """Translate keys.json shortcuts to the host platform's Herdr modifier convention.
+
+    `herdr/keys.json` stores portable `ctrl-shift-*` defaults (valid on Windows,
+    Linux, and macOS). On macOS, `augment install-herdr` maps them to native
+    `cmd-shift-*` / `cmd-b` to match Herdr's macOS default keys.json.
+    """
+    plat = (platform or sys.platform).lower()
+    if plat != "darwin":
+        return source_keys
+
+    mac_map = {
+        "ctrl-shift-a": "cmd-shift-a",
+        "ctrl-shift-r": "cmd-shift-r",
+        "ctrl-shift-b": "cmd-b",
+    }
+    adapted: dict[str, Any] = {}
+    for section, bindings in source_keys.items():
+        if not isinstance(bindings, dict):
+            adapted[section] = bindings
+            continue
+        adapted[section] = {mac_map.get(k, k): v for k, v in bindings.items()}
+    return adapted
+
+
 def compute_key_merge_plan(source_keys: dict[str, Any], target_keys: dict[str, Any]) -> KeyMergePlan:
-    """Compare desired Augment keybindings against existing ~/.config/herdr-app/keys.json."""
+    """Compare desired Augment keybindings against existing Herdr keys.json."""
     plan = KeyMergePlan()
     for section, bindings in source_keys.items():
         if not isinstance(bindings, dict):
@@ -183,7 +256,7 @@ def sync_herdr_files(
     source_root: Path | None = None,
     target_home: Path | None = None,
 ) -> tuple[Path, dict[str, Path]]:
-    """Copy layout and mods from repo `herdr/` into `~/.config/herdr-app/`."""
+    """Copy layout and mods from `herdr/` into the Herdr app config directory."""
     src = (source_root or herdr_dir()).resolve()
     dst = (target_home or herdr_app_home()).resolve()
 
@@ -237,21 +310,23 @@ def install_herdr_assets(
     overwrite_conflicts: bool = False,
     run_checks: bool = True,
     runner: RunnerFn = default_runner,
+    platform: str | None = None,
 ) -> InstallReport:
     """Install layout + 3 mods, optionally merge keys.json, and check mods."""
     src = (source_root or herdr_dir()).resolve()
-    dst = (target_home or herdr_app_home()).resolve()
+    dst = (target_home or herdr_app_home(platform=platform)).resolve()
     layout_path, mod_paths = sync_herdr_files(source_root=src, target_home=dst)
 
     src_keys_path = src / "keys.json"
     dst_keys_path = dst / "keys.json"
-    src_keys = json.loads(src_keys_path.read_text(encoding="utf-8")) if src_keys_path.exists() else {}
+    raw_keys = json.loads(src_keys_path.read_text(encoding="utf-8")) if src_keys_path.exists() else {}
+    desired_keys = platform_keybindings(raw_keys, platform=platform)
     dst_keys = json.loads(dst_keys_path.read_text(encoding="utf-8")) if dst_keys_path.exists() else {}
-    plan = compute_key_merge_plan(src_keys, dst_keys)
+    plan = compute_key_merge_plan(desired_keys, dst_keys)
 
     merged = False
     if merge_keys and (plan.additions or (overwrite_conflicts and plan.conflicts)):
-        apply_key_merge(src_keys, dst_keys_path, overwrite_conflicts=overwrite_conflicts)
+        apply_key_merge(desired_keys, dst_keys_path, overwrite_conflicts=overwrite_conflicts)
         merged = True
 
     checks = check_installed_mods(mod_paths, runner=runner) if run_checks else {}
@@ -269,7 +344,7 @@ def ensure_herdr_installed_minimal(
     source_root: Path | None = None,
     target_home: Path | None = None,
 ) -> None:
-    """Ensure layout and mods exist in ~/.config/herdr-app without touching keys.json."""
+    """Ensure layout and mods exist in Herdr config home without touching keys.json."""
     dst = (target_home or herdr_app_home()).resolve()
     layout_ok = (dst / "layouts" / f"{AUGMENT_LAYOUT_NAME}.json").exists()
     mods_ok = all((dst / "mods" / m / "main.js").exists() for m in AUGMENT_MODS)
@@ -315,6 +390,7 @@ def open_study_in_herdr(
     agent: str | None = None,
     open_lab: bool = False,
     runner: RunnerFn = default_runner,
+    platform: str | None = None,
 ) -> StudyLaunchResult:
     """Switch Herdr to the 3-column Augment layout and open/select the quest's tab."""
     ensure_herdr_installed_minimal()
@@ -322,7 +398,7 @@ def open_study_in_herdr(
     coach_name = normalize_agent_name(agent or db.get_coach_agent())
     sync_coach_instructions(db, quest, agent=coach_name)
 
-    status = ensure_herdr_running(runner=runner)
+    status = ensure_herdr_running(runner=runner, platform=platform)
     if status.get("layout") != AUGMENT_LAYOUT_NAME:
         _run_json(["herdr-app", "do", "layout.switch", "--name", AUGMENT_LAYOUT_NAME], runner=runner)
 
@@ -351,8 +427,8 @@ def open_study_in_herdr(
             )
 
     tab_name = _tab_name_for_quest(quest)
-    notes_argv = build_notes_argv(quest, db.home)
-    coach_argv = build_coach_argv(db, quest, agent=coach_name)
+    notes_argv = build_notes_argv(quest, db.home, platform=platform)
+    coach_argv = build_coach_argv(db, quest, agent=coach_name, platform=platform)
 
     if space is None:
         created = _run_json(

@@ -112,7 +112,10 @@ export default class AugmentAdd extends View {
           await exec("augment", ["study", created.id, "--json"]);
         }
       } catch (err) {
-        this.error = String(err?.message ?? err);
+        const msg = String(err?.message ?? err);
+        this.error = /not found|enoent|cannot start|program not found/i.test(msg)
+          ? "未找到 augment 命令，请先安装：uv tool install git+https://github.com/brick-pid/augment"
+          : msg;
         this.submitting = false;
         cx.notify();
       }

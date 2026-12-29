@@ -144,7 +144,9 @@ class AugmentDB:
         self.conn.executescript(SCHEMA_SQL)
         self.conn.commit()
         if self.get_meta("coach_agent") is None:
-            self.set_meta("coach_agent", "agy")
+            from augment.coach import pick_default_agent
+
+            self.set_meta("coach_agent", pick_default_agent())
 
     def close(self) -> None:
         self.conn.close()

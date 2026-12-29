@@ -433,22 +433,30 @@ def cmd_install_herdr(
     yes: Annotated[bool, typer.Option("--yes", "-y", help="不交互确认，直接合并快捷键")] = False,
     overwrite_keys: Annotated[bool, typer.Option("--overwrite-keys", help="遇到冲突快捷键时覆盖旧绑定")] = False,
     skip_check: Annotated[bool, typer.Option("--skip-check", help="跳过 herdr-app check")] = False,
+    target: Annotated[Optional[str], typer.Option("--target", help="自定义 Herdr 配置目录（默认自动识别当前系统）")] = None,
 ) -> None:
-    """将 herdr/ 下的 Layout 与三个 Mod 安装到 ~/.config/herdr-app/，合并快捷键前先确认。"""
-    # First install layout & mods and inspect key diff without mutating keys.json yet.
+    """将 Layout 与三个 Mod 安装到 Herdr 配置目录（支持 macOS / Linux / Windows），合并快捷键前先确认。"""
+    from pathlib import Path
+
+    target_home = Path(target).expanduser().resolve() if target else None
     try:
-        report = install_herdr_assets(merge_keys=False, run_checks=not skip_check)
+        report = install_herdr_assets(
+            target_home=target_home,
+            merge_keys=False,
+            run_checks=not skip_check,
+        )
     except HerdrError as exc:
         err_console.print(f"[red]安装失败:[/red] {exc}")
         raise typer.Exit(1) from exc
 
+    keys_path = report.layout_path.parent.parent / "keys.json"
     console.print(f"[green]✓ Layout 已复制:[/green] {report.layout_path}")
     for name, path in report.mod_paths.items():
         console.print(f"[green]✓ Mod 已复制:[/green] {name} -> {path}")
 
     plan = report.key_plan
     if plan.additions or plan.conflicts:
-        table = Table(title="待合并的 Herdr 快捷键 (keys.json)")
+        table = Table(title=f"待合并的 Herdr 快捷键 ({keys_path})")
         table.add_column("Section")
         table.add_column("Key")
         table.add_column("Action")
@@ -459,21 +467,22 @@ def cmd_install_herdr(
             table.add_row(sec, key, f"{old} -> {new}", "[yellow]冲突[/yellow]")
         console.print(table)
 
-        do_merge = yes or typer.confirm("是否将以上快捷键合并到 ~/.config/herdr-app/keys.json？", default=True)
+        do_merge = yes or typer.confirm(f"是否将以上快捷键合并到 {keys_path}？", default=True)
         if do_merge:
             allow_overwrite = overwrite_keys
             if plan.conflicts and not overwrite_keys and not yes:
                 allow_overwrite = typer.confirm("存在冲突绑定，是否覆盖已有快捷键？", default=False)
             install_herdr_assets(
+                target_home=target_home,
                 merge_keys=True,
                 overwrite_conflicts=allow_overwrite,
                 run_checks=False,
             )
-            console.print("[green]✓ 已更新 ~/.config/herdr-app/keys.json[/green]")
+            console.print(f"[green]✓ 已更新 {keys_path}[/green]")
         else:
             console.print("[dim]已跳过快捷键合并。[/dim]")
     else:
-        console.print("[dim]快捷键均已在 ~/.config/herdr-app/keys.json 中配置，无需修改。[/dim]")
+        console.print(f"[dim]快捷键均已在 {keys_path} 中配置，无需修改。[/dim]")
 
     if report.checks:
         failed = False

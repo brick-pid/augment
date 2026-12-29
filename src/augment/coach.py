@@ -1,9 +1,11 @@
-"""Coach agent prompt generation and launch command builders (default: Antigravity CLI `agy`)."""
+"""Cross-platform Coach prompt generation and launch command builders (macOS, Linux, Windows)."""
 
 from __future__ import annotations
 
 import os
 import shlex
+import shutil
+import sys
 from pathlib import Path
 
 from augment.db import AugmentDB
@@ -30,6 +32,29 @@ AGENT_INSTRUCTION_FILES: dict[str, str] = {
 def normalize_agent_name(agent: str | None) -> str:
     raw = (agent or "agy").strip().lower()
     return AGENT_ALIASES.get(raw, raw)
+
+
+def detect_available_agents() -> list[str]:
+    """Return supported Coach CLI names currently discoverable on this machine."""
+    found: list[str] = []
+    local_agy = Path.home() / ".local" / "bin" / ("agy.exe" if sys.platform.startswith("win") else "agy")
+    for name in SUPPORTED_AGENTS:
+        if name == "agy" and local_agy.exists():
+            found.append(name)
+        elif shutil.which(name):
+            found.append(name)
+    return found
+
+
+def pick_default_agent() -> str:
+    """Choose the default Coach agent from env, installed CLIs, or fallback 'agy'."""
+    env = os.environ.get("AUGMENT_COACH_AGENT")
+    if env:
+        norm = normalize_agent_name(env)
+        if norm in SUPPORTED_AGENTS:
+            return norm
+    available = detect_available_agents()
+    return available[0] if available else "agy"
 
 
 def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
@@ -117,9 +142,7 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
    ```
 2. **拆成子题**（先展示子题列表让用户确认）：
    ```bash
-   augment _coach split {quest.id} \\
-     --sub "子题1标题::子题1核心问题" \\
-     --sub "子题2标题::子题2核心问题"
+   augment _coach split {quest.id} --sub "子题1标题::子题1核心问题" --sub "子题2标题::子题2核心问题"
    ```
 3. **讲回去通关**（先展示一句话结论让用户确认）：
    ```bash
@@ -131,10 +154,7 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
    ```
 5. **提炼思想卡或结构卡**（先展示卡片正反面让用户确认）：
    ```bash
-   augment _coach add-card {quest.id} \\
-     --type idea \\
-     --question "一张卡只问一件事的问题" \\
-     --answer "简明准确的答案"
+   augment _coach add-card {quest.id} --type idea --question "一张卡只问一件事的问题" --answer "简明准确的答案"
    ```
    （结构卡请使用 `--type structure`）
 6. **显式调整状态**（仅必要时，确认后调用）：
@@ -186,51 +206,124 @@ def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
     )
 
 
-def _env_prefix(home: Path) -> str:
-    """Propagate AUGMENT_HOME if explicitly set or non-default."""
-    parts: list[str] = []
+def _ps_quote(text: str) -> str:
+    """Single-quote a string safely for PowerShell."""
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _posix_shell() -> str:
+    """Choose a reliable POSIX login shell on macOS/Linux without hardcoding zsh."""
+    user_shell = os.environ.get("SHELL", "")
+    if user_shell and Path(user_shell).name in {"zsh", "bash"} and Path(user_shell).is_file():
+        return user_shell
+    for candidate in ("/bin/zsh", "/bin/bash", "/bin/sh"):
+        if Path(candidate).is_file():
+            return candidate
+    return "sh"
+
+
+def _windows_shell() -> str:
+    """Prefer PowerShell 7 (`pwsh`) on Windows, falling back to Windows PowerShell."""
+    return "pwsh" if shutil.which("pwsh") else "powershell"
+
+
+def _unix_env_prefix(home: Path) -> str:
     if os.environ.get("AUGMENT_HOME"):
-        parts.append(f"export AUGMENT_HOME={shlex.quote(str(home))}")
-    return "; ".join(parts) + ("; " if parts else "")
+        return f"export AUGMENT_HOME={shlex.quote(str(home))}; "
+    return ""
 
 
-def build_coach_argv(db: AugmentDB, quest: Quest, *, agent: str | None = None) -> list[str]:
-    """Build the command argv to run the interactive Coach agent inside hc."""
+def _windows_env_prefix(home: Path) -> str:
+    if os.environ.get("AUGMENT_HOME"):
+        return f"$env:AUGMENT_HOME = {_ps_quote(str(home))}; "
+    return ""
+
+
+def build_coach_argv(
+    db: AugmentDB,
+    quest: Quest,
+    *,
+    agent: str | None = None,
+    platform: str | None = None,
+) -> list[str]:
+    """Build cross-platform command argv to run the interactive Coach agent inside hc."""
+    plat = (platform or sys.platform).lower()
     chosen = normalize_agent_name(agent or db.get_coach_agent())
     opening = build_opening_prompt(db, quest)
-    prefix = _env_prefix(db.home)
 
+    if plat.startswith("win"):
+        ps = _windows_shell()
+        prefix = _windows_env_prefix(db.home)
+        q_open = _ps_quote(opening)
+        if chosen == "agy":
+            invoke = f"& agy -i {q_open}"
+        elif chosen == "gemini":
+            invoke = f"& gemini -i {q_open}"
+        elif chosen == "claude":
+            invoke = f"& claude {q_open}"
+        elif chosen == "codex":
+            invoke = f"& codex --no-daemon {q_open}"
+        elif chosen == "pi":
+            invoke = f"& pi {q_open}"
+        else:
+            invoke = f"& {_ps_quote(chosen)} {q_open}"
+        return [ps, "-NoExit", "-Command", f"{prefix}{invoke}"]
+
+    shell = _posix_shell()
+    prefix = _unix_env_prefix(db.home)
     if chosen == "agy":
-        # Prefer ~/.local/bin/agy ahead of any stale Antigravity 1.0 symlink.
         local_agy = Path.home() / ".local" / "bin" / "agy"
         agy_bin = shlex.quote(str(local_agy)) if local_agy.exists() else "agy"
-        cmd = f"{prefix}{agy_bin} -i {shlex.quote(opening)}; exec ${{SHELL:-/bin/zsh}} -l"
+        run_part = f"{agy_bin} -i {shlex.quote(opening)}"
     elif chosen == "gemini":
-        cmd = f"{prefix}gemini -i {shlex.quote(opening)}; exec ${{SHELL:-/bin/zsh}} -l"
+        run_part = f"gemini -i {shlex.quote(opening)}"
     elif chosen == "claude":
-        cmd = f"{prefix}claude {shlex.quote(opening)}; exec ${{SHELL:-/bin/zsh}} -l"
+        run_part = f"claude {shlex.quote(opening)}"
     elif chosen == "codex":
-        cmd = f"{prefix}codex --no-daemon {shlex.quote(opening)}; exec ${{SHELL:-/bin/zsh}} -l"
+        run_part = f"codex --no-daemon {shlex.quote(opening)}"
     elif chosen == "pi":
-        cmd = f"{prefix}pi {shlex.quote(opening)}; exec ${{SHELL:-/bin/zsh}} -l"
+        run_part = f"pi {shlex.quote(opening)}"
     else:
-        cmd = f"{prefix}{shlex.quote(chosen)} {shlex.quote(opening)}; exec ${{SHELL:-/bin/zsh}} -l"
+        run_part = f"{shlex.quote(chosen)} {shlex.quote(opening)}"
 
-    return ["/bin/zsh", "-lc", cmd]
+    exec_tail = f"exec {shlex.quote(shell)} -l" if Path(shell).name in {"zsh", "bash"} else "exec /bin/sh"
+    return [shell, "-lc", f"{prefix}{run_part}; {exec_tail}"]
 
 
-def build_notes_argv(quest: Quest, home: Path) -> list[str]:
-    """Build the command argv for the middle pane ($EDITOR notes.md + lab/ shell)."""
-    prefix = _env_prefix(home)
+def build_notes_argv(
+    quest: Quest,
+    home: Path,
+    *,
+    platform: str | None = None,
+) -> list[str]:
+    """Build cross-platform command argv for the middle pane ($EDITOR notes.md + lab/ shell)."""
+    plat = (platform or sys.platform).lower()
+    if plat.startswith("win"):
+        ps = _windows_shell()
+        prefix = _windows_env_prefix(home)
+        title_line = _ps_quote(f"=== Augment 练功区: [{quest.id}] {quest.title} ===")
+        hint_line = _ps_quote("提示：退出编辑器后可直接在此运行 lab\\ 下的 Python 实验（如 python lab\\exp.py）。")
+        script = (
+            f"{prefix}"
+            "$ed = if ($env:EDITOR) { $env:EDITOR } elseif ($env:VISUAL) { $env:VISUAL } "
+            "else { foreach ($c in 'nvim','vim','nano') { if (Get-Command $c -ErrorAction SilentlyContinue) { $c; break } } }; "
+            "if ($ed) { & $ed notes.md } else { Get-Content quest.md }; "
+            f"Write-Host ''; Write-Host {title_line}; Write-Host {hint_line}; Get-ChildItem"
+        )
+        return [ps, "-NoExit", "-Command", script]
+
+    shell = _posix_shell()
+    prefix = _unix_env_prefix(home)
     banner = (
         f"printf '\\n=== Augment 练功区: [{quest.id}] {quest.title} ===\\n"
         "提示：退出编辑器后可直接在此运行 lab/ 下的 Python 实验（如 python3 lab/exp.py）。\\n\\n'"
     )
-    cmd = (
-        f"{prefix}"
-        "${EDITOR:-vim} notes.md; "
-        f"{banner}; "
-        "ls -la; "
-        "exec ${SHELL:-/bin/zsh} -l"
+    editor_pick = (
+        'ed="${EDITOR:-${VISUAL:-}}"; '
+        'if [ -z "$ed" ]; then '
+        "for c in nvim vim nano vi; do command -v \"$c\" >/dev/null 2>&1 && { ed=\"$c\"; break; }; done; "
+        "fi; "
+        'if [ -n "$ed" ]; then $ed notes.md; else cat quest.md; fi'
     )
-    return ["/bin/zsh", "-lc", cmd]
+    exec_tail = f"exec {shlex.quote(shell)} -l" if Path(shell).name in {"zsh", "bash"} else "exec /bin/sh"
+    return [shell, "-lc", f"{prefix}{editor_pick}; {banner}; ls -la; {exec_tail}"]

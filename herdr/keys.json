@@ -1,9 +1,9 @@
 {
   "global": {
-    "cmd-shift-a": "mod.open:augment-add",
-    "cmd-shift-r": "mod.open:augment-review"
+    "ctrl-shift-a": "mod.open:augment-add",
+    "ctrl-shift-r": "mod.open:augment-review"
   },
   "layout:augment": {
-    "cmd-b": "layout.toggle:augment-map"
+    "ctrl-shift-b": "layout.toggle:augment-map"
   }
 }
