@@ -1,22 +1,23 @@
-"""SQLite storage layer and atomic ui_state.json synchronization for Augment."""
+"""SQLite storage layer and atomic ui_state.json snapshot synchronization."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
-from augment.fsrs import apply_review, new_fsrs_card_dict
 from augment.models import (
-    COMPLETED_STATUSES,
+    LEGACY_STATUS_MAP,
     Card,
     CardType,
     Quest,
     QuestKind,
+    QuestRef,
     QuestStatus,
     ReviewLogRecord,
     UiDueCardPreview,
@@ -26,8 +27,52 @@ from augment.models import (
     iso_utc,
     parse_iso_utc,
     utc_now,
+    validate_transition,
 )
 from augment.paths import augment_home, db_path, quest_dir, ui_state_path
+
+MAX_SESSION_FLUSH_SECONDS = 7200  # Cap a single unattended session at 2 hours.
+
+# Compact Chinese keyword -> ASCII slug hints for readable IDs on pure-Chinese titles.
+_ZH_SLUG_HINTS: tuple[tuple[str, str], ...] = (
+    ("信息瓶颈", "ib"),
+    ("信息论", "info-theory"),
+    ("贝叶斯", "bayes"),
+    ("博弈论", "game-theory"),
+    ("纳什", "nash"),
+    ("多数投票", "majority-vote"),
+    ("投票", "voting"),
+    ("辩论", "debate"),
+    ("压缩", "compress"),
+    ("摘要", "summary"),
+    ("上下文", "context"),
+    ("渐进式披露", "progressive-disclosure"),
+    ("隔离", "isolation"),
+    ("长期记忆", "long-memory"),
+    ("记忆", "memory"),
+    ("多跳", "multihop"),
+    ("检索", "retrieval"),
+    ("融合", "fusion"),
+    ("路由", "routing"),
+    ("错误恢复", "error-recovery"),
+    ("恢复", "recovery"),
+    ("工具", "tool"),
+    ("协作", "collab"),
+    ("编排", "orchestrator"),
+    ("反思", "reflexion"),
+    ("规划", "planning"),
+    ("循环", "loop"),
+    ("搜索", "search"),
+    ("验证", "verify"),
+    ("校准", "calibration"),
+    ("偏好", "preference"),
+    ("轨迹", "trajectory"),
+    ("评测", "eval"),
+    ("探索", "explore"),
+    ("推理", "reasoning"),
+    ("误差", "error"),
+    ("偏差", "bias"),
+)
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -46,10 +91,10 @@ CREATE TABLE IF NOT EXISTS quests (
     question TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'todo',
     conclusion TEXT NOT NULL DEFAULT '',
-    merge_notes TEXT NOT NULL DEFAULT '',
+    refs_json TEXT NOT NULL DEFAULT '[]',
     order_index INTEGER NOT NULL DEFAULT 0,
-    herdr_tab_id TEXT,
-    coach_terminal TEXT,
+    study_seconds INTEGER NOT NULL DEFAULT 0,
+    active_session_started_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -70,6 +115,7 @@ CREATE TABLE IF NOT EXISTS cards (
     difficulty REAL,
     reps INTEGER NOT NULL DEFAULT 0,
     lapses INTEGER NOT NULL DEFAULT 0,
+    consecutive_again INTEGER NOT NULL DEFAULT 0,
     last_review_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -94,19 +140,50 @@ CREATE INDEX IF NOT EXISTS idx_review_logs_date ON review_logs(reviewed_at);
 """
 
 
+def slugify_title(title: str) -> str:
+    """Derive a concise, ASCII-safe slug from a quest title."""
+    ascii_tokens = re.findall(r"[a-zA-Z0-9]+", title.lower())
+    # Drop isolated filler words if other meaningful tokens exist.
+    stop = {"a", "an", "the", "of", "in", "on", "to", "for", "and", "or", "is", "are", "why", "how"}
+    meaningful = [t for t in ascii_tokens if t not in stop] or ascii_tokens
+    if meaningful:
+        slug = "-".join(meaningful[:3])[:28].strip("-")
+        if slug:
+            return slug
+
+    zh_parts: list[str] = []
+    for needle, token in _ZH_SLUG_HINTS:
+        if needle in title and token not in zh_parts:
+            zh_parts.append(token)
+            if len(zh_parts) >= 2:
+                break
+    if zh_parts:
+        return "-".join(zh_parts)[:28].strip("-")
+    return "topic"
+
+
 def _row_to_quest(row: sqlite3.Row) -> Quest:
+    raw_status = row["status"]
+    status = LEGACY_STATUS_MAP.get(raw_status, QuestStatus.TODO)
+    refs_raw = row["refs_json"] if "refs_json" in row.keys() else "[]"
+    try:
+        refs = [QuestRef(**item) for item in json.loads(refs_raw or "[]")]
+    except (json.JSONDecodeError, TypeError, ValueError):
+        refs = []
     return Quest(
         id=row["id"],
         parent_id=row["parent_id"],
         kind=QuestKind(row["kind"]),
         title=row["title"],
         question=row["question"],
-        status=QuestStatus(row["status"]),
+        status=status,
         conclusion=row["conclusion"],
-        merge_notes=row["merge_notes"],
+        refs=refs,
         order_index=row["order_index"],
-        herdr_tab_id=row["herdr_tab_id"],
-        coach_terminal=row["coach_terminal"],
+        study_seconds=int(row["study_seconds"]) if "study_seconds" in row.keys() and row["study_seconds"] else 0,
+        active_session_started_at=(
+            row["active_session_started_at"] if "active_session_started_at" in row.keys() else None
+        ),
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -126,27 +203,69 @@ def _row_to_card(row: sqlite3.Row) -> Card:
         difficulty=row["difficulty"],
         reps=row["reps"],
         lapses=row["lapses"],
+        consecutive_again=int(row["consecutive_again"]) if "consecutive_again" in row.keys() else 0,
         last_review_at=row["last_review_at"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
 
 
+def _live_study_seconds(quest: Quest, now: datetime) -> int:
+    total = quest.study_seconds
+    if quest.active_session_started_at:
+        started = parse_iso_utc(quest.active_session_started_at)
+        elapsed = max(0, int((now - started).total_seconds()))
+        total += min(elapsed, MAX_SESSION_FLUSH_SECONDS)
+    return total
+
+
 class AugmentDB:
-    """SQLite-backed store for Augment quests, cards, and review logs."""
+    """SQLite-backed store for Augment quests, cards, and FSRS review logs."""
 
     def __init__(self, home: Path | None = None) -> None:
+        if home is None and os.environ.get("PYTEST_CURRENT_TEST"):
+            env_home = os.environ.get("AUGMENT_HOME")
+            if not env_home:
+                raise RuntimeError("pytest 环境下必须设置临时 AUGMENT_HOME，禁止接触真实用户数据。")
+            real_default = (Path.home() / ".local" / "share" / "augment").resolve()
+            if Path(env_home).expanduser().resolve() == real_default:
+                raise RuntimeError("pytest 禁止指向真实 ~/.local/share/augment 目录。")
+
         self.home = (home or augment_home()).resolve()
         self.home.mkdir(parents=True, exist_ok=True)
         self.path = db_path(self.home)
         self.conn = sqlite3.connect(self.path)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_SQL)
+        self._migrate_if_needed()
         self.conn.commit()
         if self.get_meta("coach_agent") is None:
             from augment.coach import pick_default_agent
 
             self.set_meta("coach_agent", pick_default_agent())
+
+    def _migrate_if_needed(self) -> None:
+        q_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(quests)").fetchall()}
+        if "refs_json" not in q_cols:
+            self.conn.execute("ALTER TABLE quests ADD COLUMN refs_json TEXT NOT NULL DEFAULT '[]'")
+        if "study_seconds" not in q_cols:
+            self.conn.execute("ALTER TABLE quests ADD COLUMN study_seconds INTEGER NOT NULL DEFAULT 0")
+        if "active_session_started_at" not in q_cols:
+            self.conn.execute("ALTER TABLE quests ADD COLUMN active_session_started_at TEXT")
+
+        c_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(cards)").fetchall()}
+        if "consecutive_again" not in c_cols:
+            self.conn.execute("ALTER TABLE cards ADD COLUMN consecutive_again INTEGER NOT NULL DEFAULT 0")
+
+        # Normalize any legacy status strings cleanly.
+        for old, new in (
+            ("in_progress", "active"),
+            ("decomposed", "split"),
+            ("ready_to_merge", "ready"),
+            ("passed", "done"),
+            ("mastered", "done"),
+        ):
+            self.conn.execute("UPDATE quests SET status = ? WHERE status = ?", (new, old))
 
     def close(self) -> None:
         self.conn.close()
@@ -183,7 +302,7 @@ class AugmentDB:
 
     def set_current_quest_id(self, quest_id: str | None, *, sync_ui: bool = True) -> None:
         if quest_id is not None and self.get_quest(quest_id) is None:
-            raise KeyError(f"Quest not found: {quest_id}")
+            raise KeyError(f"课题不存在: {quest_id}")
         self.set_meta("current_quest_id", quest_id)
         if sync_ui:
             self.export_ui_state()
@@ -197,16 +316,17 @@ class AugmentDB:
             self.export_ui_state()
 
     # ------------------------------------------------------------------
-    # Quest CRUD & tree operations
+    # ID generation
     # ------------------------------------------------------------------
-    def next_quest_id(self, prefix: str = "q") -> str:
-        rows = self.conn.execute("SELECT id FROM quests WHERE id LIKE ?", (f"{prefix}%",)).fetchall()
-        max_num = 0
-        for row in rows:
-            suffix = row["id"][len(prefix) :]
-            if suffix.isdigit():
-                max_num = max(max_num, int(suffix))
-        return f"{prefix}{max_num + 1}"
+    def generate_quest_id(self, title: str) -> str:
+        """Generate a unique readable slug ID from title (e.g., rrf-fusion, rrf-fusion-2)."""
+        base = slugify_title(title)
+        if self.get_quest(base) is None:
+            return base
+        n = 2
+        while self.get_quest(f"{base}-{n}") is not None:
+            n += 1
+        return f"{base}-{n}"
 
     def next_card_id(self) -> str:
         rows = self.conn.execute("SELECT id FROM cards WHERE id LIKE 'c%'").fetchall()
@@ -217,6 +337,9 @@ class AugmentDB:
                 max_num = max(max_num, int(suffix))
         return f"c{max_num + 1}"
 
+    # ------------------------------------------------------------------
+    # Quest CRUD & tree queries
+    # ------------------------------------------------------------------
     def count_quests(self) -> int:
         row = self.conn.execute("SELECT COUNT(*) AS n FROM quests").fetchone()
         return int(row["n"])
@@ -226,7 +349,6 @@ class AugmentDB:
         return _row_to_quest(row) if row else None
 
     def resolve_quest(self, query: str) -> Quest:
-        """Resolve a quest by exact ID, unique ID prefix, or unique title substring."""
         exact = self.get_quest(query)
         if exact is not None:
             return exact
@@ -265,7 +387,6 @@ class AugmentDB:
         return [_row_to_quest(r) for r in rows]
 
     def get_ancestors(self, quest_id: str) -> list[Quest]:
-        """Return ancestors from root down to direct parent."""
         ancestors: list[Quest] = []
         seen: set[str] = set()
         curr = self.get_quest(quest_id)
@@ -280,7 +401,6 @@ class AugmentDB:
         return ancestors
 
     def list_tree_ordered(self) -> list[tuple[Quest, int]]:
-        """Return all quests in depth-first tree order as (quest, depth)."""
         all_quests = self.list_quests()
         by_parent: dict[str | None, list[Quest]] = defaultdict(list)
         by_id = {q.id: q for q in all_quests}
@@ -313,25 +433,29 @@ class AugmentDB:
         kind: QuestKind = QuestKind.QUEST,
         status: QuestStatus = QuestStatus.TODO,
         quest_id: str | None = None,
+        refs: Iterable[QuestRef] | None = None,
         order_index: int | None = None,
         sync_ui: bool = True,
     ) -> Quest:
         if parent_id is not None and self.get_quest(parent_id) is None:
             raise KeyError(f"父课题不存在: {parent_id}")
-        qid = quest_id or self.next_quest_id()
+        clean_title = title.strip()
+        qid = quest_id or self.generate_quest_id(clean_title)
         if self.get_quest(qid) is not None:
             raise ValueError(f"课题 ID 已存在: {qid}")
         if order_index is None:
             siblings = self.get_children(parent_id)
             order_index = max((s.order_index for s in siblings), default=-1) + 1
+        ref_list = list(refs or [])
         now = iso_utc()
         quest = Quest(
             id=qid,
             parent_id=parent_id,
             kind=kind,
-            title=title.strip(),
-            question=(question or title).strip(),
+            title=clean_title,
+            question=(question or clean_title).strip(),
             status=status,
+            refs=ref_list,
             order_index=order_index,
             created_at=now,
             updated_at=now,
@@ -339,8 +463,8 @@ class AugmentDB:
         self.conn.execute(
             """
             INSERT INTO quests (
-                id, parent_id, kind, title, question, status, conclusion, merge_notes,
-                order_index, herdr_tab_id, coach_terminal, created_at, updated_at
+                id, parent_id, kind, title, question, status, conclusion, refs_json,
+                order_index, study_seconds, active_session_started_at, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
@@ -351,168 +475,115 @@ class AugmentDB:
                 quest.question,
                 quest.status.value,
                 quest.conclusion,
-                quest.merge_notes,
+                json.dumps([r.model_dump() for r in ref_list], ensure_ascii=False),
                 quest.order_index,
-                quest.herdr_tab_id,
-                quest.coach_terminal,
+                quest.study_seconds,
+                quest.active_session_started_at,
                 quest.created_at,
                 quest.updated_at,
             ),
         )
         self.conn.commit()
+        if parent_id is not None:
+            self.recompute_parent_ready(parent_id)
         if sync_ui:
             self.export_ui_state()
         return quest
 
-    def update_quest(
+    def transition_status(
         self,
         quest_id: str,
+        target: QuestStatus,
         *,
-        title: str | None = None,
-        question: str | None = None,
-        parent_id: str | None = ...,  # type: ignore[assignment]
-        status: QuestStatus | None = None,
         conclusion: str | None = None,
-        merge_notes: str | None = None,
-        herdr_tab_id: str | None = ...,  # type: ignore[assignment]
-        coach_terminal: str | None = ...,  # type: ignore[assignment]
+        allow_system_ready: bool = False,
+        flush_timer: bool = False,
+        start_timer: bool = False,
+        now: datetime | None = None,
         sync_ui: bool = True,
     ) -> Quest:
+        """Apply a validated state transition through the central transition table."""
         existing = self.get_quest(quest_id)
         if existing is None:
             raise KeyError(f"课题不存在: {quest_id}")
-        updates: dict[str, object] = {"updated_at": iso_utc()}
-        if title is not None:
-            updates["title"] = title.strip()
-        if question is not None:
-            updates["question"] = question.strip()
-        if parent_id is not ...:
-            if parent_id is not None:
-                if parent_id == quest_id:
-                    raise ValueError("课题不能作为自己的父课题")
-                if self.get_quest(parent_id) is None:
-                    raise KeyError(f"父课题不存在: {parent_id}")
-            updates["parent_id"] = parent_id
-        if status is not None:
-            updates["status"] = status.value
-        if conclusion is not None:
-            updates["conclusion"] = conclusion.strip()
-        if merge_notes is not None:
-            updates["merge_notes"] = merge_notes.strip()
-        if herdr_tab_id is not ...:
-            updates["herdr_tab_id"] = herdr_tab_id
-        if coach_terminal is not ...:
-            updates["coach_terminal"] = coach_terminal
+        validate_transition(existing.status, target, allow_system_ready=allow_system_ready)
 
-        set_clause = ", ".join(f"{col} = ?" for col in updates)
-        params = list(updates.values()) + [quest_id]
-        self.conn.execute(f"UPDATE quests SET {set_clause} WHERE id = ?", params)
+        ts = now or utc_now()
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        now_iso = iso_utc(ts)
+
+        study_seconds = existing.study_seconds
+        session_start = existing.active_session_started_at
+        if flush_timer and session_start:
+            study_seconds = _live_study_seconds(existing, ts)
+            session_start = None
+        if start_timer:
+            if session_start:
+                study_seconds = _live_study_seconds(existing, ts)
+            session_start = now_iso
+
+        new_conclusion = existing.conclusion if conclusion is None else conclusion.strip()
+        self.conn.execute(
+            """
+            UPDATE quests
+            SET status = ?, conclusion = ?, study_seconds = ?, active_session_started_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (target.value, new_conclusion, study_seconds, session_start, now_iso, quest_id),
+        )
         self.conn.commit()
+        if existing.parent_id is not None:
+            self.recompute_parent_ready(existing.parent_id, now=ts)
+        if sync_ui:
+            self.export_ui_state(now=ts)
         updated = self.get_quest(quest_id)
         assert updated is not None
-        self._refresh_parent_merge_readiness(updated.parent_id)
-        if sync_ui:
-            self.export_ui_state()
-        return self.get_quest(quest_id) or updated
+        return updated
 
-    def split_quest(
-        self,
-        parent_id: str,
-        subquests: Iterable[tuple[str, str | None]],
-        *,
-        sync_ui: bool = True,
-    ) -> tuple[Quest, list[Quest]]:
-        """Decompose a quest into child quests and mark parent as `decomposed`."""
-        parent = self.get_quest(parent_id)
-        if parent is None:
-            raise KeyError(f"课题不存在: {parent_id}")
-        items = list(subquests)
-        if not items:
-            raise ValueError("拆题至少需要一个子题")
-
-        created: list[Quest] = []
-        for title, question in items:
-            child = self.create_quest(
-                title=title,
-                question=question or title,
-                parent_id=parent_id,
-                kind=QuestKind.DOMAIN if parent.kind == QuestKind.GOAL else QuestKind.QUEST,
-                status=QuestStatus.TODO,
-                sync_ui=False,
+    def flush_all_active_timers(self, *, except_quest_id: str | None = None, now: datetime | None = None) -> None:
+        """Flush elapsed study time on any previously running quest session."""
+        ts = now or utc_now()
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        rows = self.conn.execute(
+            "SELECT * FROM quests WHERE active_session_started_at IS NOT NULL"
+        ).fetchall()
+        changed = False
+        for row in rows:
+            q = _row_to_quest(row)
+            if q.id == except_quest_id:
+                continue
+            total = _live_study_seconds(q, ts)
+            self.conn.execute(
+                "UPDATE quests SET study_seconds = ?, active_session_started_at = NULL WHERE id = ?",
+                (total, q.id),
             )
-            created.append(child)
+            changed = True
+        if changed:
+            self.conn.commit()
 
-        updated_parent = self.update_quest(
-            parent_id,
-            status=QuestStatus.DECOMPOSED,
-            sync_ui=False,
-        )
-        if sync_ui:
-            self.export_ui_state()
-        return updated_parent, created
-
-    def pass_quest(
-        self,
-        quest_id: str,
-        *,
-        conclusion: str = "",
-        sync_ui: bool = True,
-    ) -> Quest:
-        """Mark a leaf quest (or ready_to_merge parent) as passed after teach-back."""
+    def start_study_timer(self, quest_id: str, *, now: datetime | None = None) -> Quest:
+        """Ensure timer is running for quest_id and flush any other running quest timers."""
+        ts = now or utc_now()
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        self.flush_all_active_timers(except_quest_id=quest_id, now=ts)
         quest = self.get_quest(quest_id)
         if quest is None:
             raise KeyError(f"课题不存在: {quest_id}")
-        children = self.get_children(quest_id)
-        incomplete_children = [c for c in children if not c.is_completed]
-        if incomplete_children:
-            names = ", ".join(f"{c.id}({c.status.value})" for c in incomplete_children)
-            raise ValueError(f"仍有未通关的子题，无法直接通关父题: {names}")
-
-        has_cards = len(self.list_cards(quest_id=quest_id)) > 0
-        target_status = QuestStatus.MASTERED if has_cards else QuestStatus.PASSED
-        updated = self.update_quest(
-            quest_id,
-            status=target_status,
-            conclusion=conclusion or quest.conclusion,
-            sync_ui=False,
-        )
-        if sync_ui:
-            self.export_ui_state()
+        if quest.active_session_started_at is None:
+            self.conn.execute(
+                "UPDATE quests SET active_session_started_at = ?, updated_at = ? WHERE id = ?",
+                (iso_utc(ts), iso_utc(ts), quest_id),
+            )
+            self.conn.commit()
+        updated = self.get_quest(quest_id)
+        assert updated is not None
         return updated
 
-    def merge_quest(
-        self,
-        quest_id: str,
-        *,
-        synthesis: str,
-        sync_ui: bool = True,
-    ) -> Quest:
-        """Merge completed child conclusions back into parent after final teach-back."""
-        quest = self.get_quest(quest_id)
-        if quest is None:
-            raise KeyError(f"课题不存在: {quest_id}")
-        children = self.get_children(quest_id)
-        if not children:
-            raise ValueError(f"课题 {quest_id} 没有子题，请直接使用 pass 通关。")
-        incomplete = [c for c in children if not c.is_completed]
-        if incomplete:
-            names = ", ".join(f"{c.id}({c.title})" for c in incomplete)
-            raise ValueError(f"以下子题尚未通关，无法合并: {names}")
-
-        has_cards = len(self.list_cards(quest_id=quest_id)) > 0
-        target_status = QuestStatus.MASTERED if has_cards else QuestStatus.PASSED
-        updated = self.update_quest(
-            quest_id,
-            status=target_status,
-            conclusion=synthesis,
-            merge_notes=synthesis,
-            sync_ui=False,
-        )
-        if sync_ui:
-            self.export_ui_state()
-        return updated
-
-    def _refresh_parent_merge_readiness(self, parent_id: str | None) -> None:
+    def recompute_parent_ready(self, parent_id: str | None, *, now: datetime | None = None) -> None:
+        """Automatically transition a parent between SPLIT/TODO and READY based on children."""
         if parent_id is None:
             return
         parent = self.get_quest(parent_id)
@@ -521,17 +592,22 @@ class AugmentDB:
         children = self.get_children(parent_id)
         if not children:
             return
-        all_done = all(c.is_completed for c in children)
-        if all_done and parent.status == QuestStatus.DECOMPOSED:
+        all_done = all(c.is_done for c in children)
+        ts = now or utc_now()
+        now_iso = iso_utc(ts)
+
+        if all_done and parent.status in {QuestStatus.SPLIT, QuestStatus.TODO}:
+            validate_transition(parent.status, QuestStatus.READY, allow_system_ready=True)
             self.conn.execute(
                 "UPDATE quests SET status = ?, updated_at = ? WHERE id = ?",
-                (QuestStatus.READY_TO_MERGE.value, iso_utc(), parent_id),
+                (QuestStatus.READY.value, now_iso, parent_id),
             )
             self.conn.commit()
-        elif not all_done and parent.status == QuestStatus.READY_TO_MERGE:
+        elif not all_done and parent.status == QuestStatus.READY:
+            validate_transition(parent.status, QuestStatus.SPLIT)
             self.conn.execute(
                 "UPDATE quests SET status = ?, updated_at = ? WHERE id = ?",
-                (QuestStatus.DECOMPOSED.value, iso_utc(), parent_id),
+                (QuestStatus.SPLIT.value, now_iso, parent_id),
             )
             self.conn.commit()
 
@@ -549,8 +625,9 @@ class AugmentDB:
         due_at: datetime | None = None,
         sync_ui: bool = True,
     ) -> Card:
-        quest = self.get_quest(quest_id)
-        if quest is None:
+        from augment.fsrs import new_fsrs_card_dict
+
+        if self.get_quest(quest_id) is None:
             raise KeyError(f"课题不存在: {quest_id}")
         cid = card_id or self.next_card_id()
         now_dt = due_at or utc_now()
@@ -570,6 +647,7 @@ class AugmentDB:
             difficulty=fsrs_dict["difficulty"],
             reps=0,
             lapses=0,
+            consecutive_again=0,
             last_review_at=None,
             created_at=now_iso,
             updated_at=now_iso,
@@ -578,9 +656,9 @@ class AugmentDB:
             """
             INSERT INTO cards (
                 id, quest_id, card_type, question, answer, fsrs_card_json,
-                state, due_at, stability, difficulty, reps, lapses,
+                state, due_at, stability, difficulty, reps, lapses, consecutive_again,
                 last_review_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 card.id,
@@ -595,21 +673,13 @@ class AugmentDB:
                 card.difficulty,
                 card.reps,
                 card.lapses,
+                card.consecutive_again,
                 card.last_review_at,
                 card.created_at,
                 card.updated_at,
             ),
         )
-        # If the quest was already passed, distilling cards promotes it to mastered.
-        if quest.status == QuestStatus.PASSED:
-            self.conn.execute(
-                "UPDATE quests SET status = ?, updated_at = ? WHERE id = ?",
-                (QuestStatus.MASTERED.value, now_iso, quest_id),
-            )
-            self.conn.commit()
-            self._refresh_parent_merge_readiness(quest.parent_id)
-        else:
-            self.conn.commit()
+        self.conn.commit()
         if sync_ui:
             self.export_ui_state()
         return card
@@ -627,6 +697,11 @@ class AugmentDB:
         else:
             rows = self.conn.execute("SELECT * FROM cards ORDER BY due_at ASC, created_at ASC").fetchall()
         return [_row_to_card(r) for r in rows]
+
+    def list_rework_cards(self, *, quest_id: str | None = None) -> list[Card]:
+        """Return cards rated Again >= 2 times consecutively."""
+        cards = self.list_cards(quest_id=quest_id)
+        return [c for c in cards if c.consecutive_again >= 2]
 
     def list_due_cards(self, *, now: datetime | None = None, limit: int | None = None) -> list[Card]:
         ts = now or utc_now()
@@ -649,6 +724,8 @@ class AugmentDB:
         enable_fuzzing: bool = False,
         sync_ui: bool = True,
     ) -> tuple[Card, ReviewLogRecord]:
+        from augment.fsrs import apply_review
+
         card = self.get_card(card_id)
         if card is None:
             raise KeyError(f"卡片不存在: {card_id}")
@@ -663,7 +740,7 @@ class AugmentDB:
             """
             UPDATE cards
             SET fsrs_card_json = ?, state = ?, due_at = ?, stability = ?, difficulty = ?,
-                reps = ?, lapses = ?, last_review_at = ?, updated_at = ?
+                reps = ?, lapses = ?, consecutive_again = ?, last_review_at = ?, updated_at = ?
             WHERE id = ?
             """,
             (
@@ -674,6 +751,7 @@ class AugmentDB:
                 updated.difficulty,
                 updated.reps,
                 updated.lapses,
+                updated.consecutive_again,
                 updated.last_review_at,
                 updated.updated_at,
                 updated.id,
@@ -731,8 +809,25 @@ class AugmentDB:
         ]
 
     # ------------------------------------------------------------------
-    # ui_state.json snapshot export
+    # Daily recommendation & ui_state.json export
     # ------------------------------------------------------------------
+    def recommend_quest_id(self, ordered: list[tuple[Quest, int]] | None = None) -> str | None:
+        """Recommend next quest for '今日': priority ready > active > next leaf todo."""
+        items = [q for q, _ in (ordered if ordered is not None else self.list_tree_ordered())]
+        for q in items:
+            if q.status == QuestStatus.READY:
+                return q.id
+        for q in items:
+            if q.status == QuestStatus.ACTIVE:
+                return q.id
+        for q in items:
+            if q.kind == QuestKind.QUEST and q.status == QuestStatus.TODO:
+                return q.id
+        for q in items:
+            if q.status == QuestStatus.TODO:
+                return q.id
+        return items[0].id if items else None
+
     def build_ui_state(self, *, now: datetime | None = None) -> UiState:
         ts = now or utc_now()
         if ts.tzinfo is None:
@@ -748,9 +843,12 @@ class AugmentDB:
 
         cards_by_quest: dict[str, list[Card]] = defaultdict(list)
         due_by_quest: dict[str, int] = defaultdict(int)
+        rework_by_quest: dict[str, list[str]] = defaultdict(list)
         due_cards: list[Card] = []
         for card in all_cards:
             cards_by_quest[card.quest_id].append(card)
+            if card.consecutive_again >= 2:
+                rework_by_quest[card.quest_id].append(card.id)
             if parse_iso_utc(card.due_at) <= ts:
                 due_by_quest[card.quest_id] += 1
                 due_cards.append(card)
@@ -759,9 +857,13 @@ class AugmentDB:
 
         nodes: list[UiQuestNode] = []
         status_counts: dict[QuestStatus, int] = defaultdict(int)
+        rework_quests = 0
         for q, depth in tree:
             status_counts[q.status] += 1
             kids = children_map.get(q.id, [])
+            rework_ids = rework_by_quest.get(q.id, [])
+            if rework_ids:
+                rework_quests += 1
             qdir = quest_dir(q.id, self.home)
             nodes.append(
                 UiQuestNode(
@@ -772,18 +874,20 @@ class AugmentDB:
                     question=q.question,
                     status=q.status.value,
                     conclusion=q.conclusion,
+                    refs=q.refs,
                     depth=depth,
                     order_index=q.order_index,
                     children_total=len(kids),
-                    children_passed=sum(1 for c in kids if c.is_completed),
+                    children_done=sum(1 for c in kids if c.is_done),
                     cards_count=len(cards_by_quest.get(q.id, [])),
                     due_cards_count=due_by_quest.get(q.id, 0),
+                    needs_rework=bool(rework_ids),
+                    rework_card_ids=rework_ids,
+                    study_minutes=_live_study_seconds(q, ts) // 60,
                     quest_dir=str(qdir),
                     quest_path=str(qdir / "quest.md"),
                     notes_path=str(qdir / "notes.md"),
                     lab_dir=str(qdir / "lab"),
-                    herdr_tab_id=q.herdr_tab_id,
-                    coach_terminal=q.coach_terminal,
                     updated_at=q.updated_at,
                 )
             )
@@ -792,11 +896,13 @@ class AugmentDB:
             due_cards=len(due_cards),
             total_cards=len(all_cards),
             total_quests=len(tree),
-            in_progress_quests=status_counts[QuestStatus.IN_PROGRESS],
-            decomposed_quests=status_counts[QuestStatus.DECOMPOSED],
-            ready_to_merge_quests=status_counts[QuestStatus.READY_TO_MERGE],
-            passed_quests=status_counts[QuestStatus.PASSED],
-            mastered_quests=status_counts[QuestStatus.MASTERED],
+            todo_quests=status_counts[QuestStatus.TODO],
+            active_quests=status_counts[QuestStatus.ACTIVE],
+            split_quests=status_counts[QuestStatus.SPLIT],
+            ready_quests=status_counts[QuestStatus.READY],
+            done_quests=status_counts[QuestStatus.DONE],
+            parked_quests=status_counts[QuestStatus.PARKED],
+            rework_quests=rework_quests,
             reviews_today=self.count_reviews_today(now=ts),
         )
 
@@ -808,15 +914,17 @@ class AugmentDB:
                 card_type=c.card_type.value,
                 question=c.question,
                 due_at=c.due_at,
+                consecutive_again=c.consecutive_again,
             )
             for c in due_cards[:10]
         ]
 
         return UiState(
-            version=1,
+            version=2,
             updated_at=iso_utc(ts),
             augment_home=str(self.home),
             current_quest_id=self.get_current_quest_id(),
+            today_recommended_quest_id=self.recommend_quest_id(tree),
             coach_agent=self.get_coach_agent(),
             stats=stats,
             quests=nodes,
@@ -824,7 +932,7 @@ class AugmentDB:
         )
 
     def export_ui_state(self, *, now: datetime | None = None) -> Path:
-        """Atomically write ~/.local/share/augment/ui_state.json."""
+        """Atomically write ui_state.json."""
         state = self.build_ui_state(now=now)
         target = ui_state_path(self.home)
         target.parent.mkdir(parents=True, exist_ok=True)

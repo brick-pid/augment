@@ -1,6 +1,7 @@
 {
+  "version": "0.3.0",
   "place": "none",
-  "title": "Augment: 复习到期卡片",
+  "title": "复习到期卡片",
   "overlay": {
     "kind": "dialog",
     "width": 640,

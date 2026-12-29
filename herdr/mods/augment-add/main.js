@@ -1,8 +1,21 @@
-// Augment quick-add dialog: type a question (or long-term goal), pick parent domain, submit via `augment add`.
+// Augment quick-add dialog (v0.3.0): reads parent list from ui_state.json, submits via `augment add`.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { exec, props, closeOverlay, theme, notify, checking } from "herdr";
+import { exec, home, readTextFile, props, closeOverlay, theme, notify, checking, window } from "herdr";
+
+function joinPath(dir, name) {
+  const sep = dir.includes("\\") ? "\\" : "/";
+  return dir.replace(/[\\/]+$/, "") + sep + name;
+}
+
+function defaultSnapshotPath() {
+  const h = home();
+  if (window()?.platform === "windows") {
+    return joinPath(joinPath(joinPath(joinPath(h, "AppData"), "Local"), "augment"), "ui_state.json");
+  }
+  return joinPath(joinPath(joinPath(joinPath(h, ".local"), "share"), "augment"), "ui_state.json");
+}
 
 export default class AugmentAdd extends View {
   init(_props, cx) {
@@ -10,6 +23,7 @@ export default class AugmentAdd extends View {
     this.isGoal = false;
     this.parentId = "root";
     this.parents = [];
+    this.loadingParents = false;
     this.submitting = false;
     this.error = null;
     this.inputFocused = true;
@@ -37,23 +51,34 @@ export default class AugmentAdd extends View {
     if (checking()) return;
 
     this.input.focus();
-    cx.timer.after(300, () => this.input.focus());
+    cx.timer.after(120, () => this.input.focus());
     this.loadParents(cx);
   }
 
   close() {
+    this.input?.blur();
     this.input?.release();
   }
 
   loadParents(cx) {
+    this.loadingParents = true;
     cx.spawn(async (cx) => {
       try {
-        const res = await exec("augment", ["_api", "state"]);
-        if (res.code === 0 && res.stdout.trim()) {
-          const data = JSON.parse(res.stdout);
+        let data = null;
+        try {
+          const cachedDir = localStorage.getItem("augment.data_dir");
+          const snapPath = cachedDir ? joinPath(cachedDir, "ui_state.json") : defaultSnapshotPath();
+          const raw = await readTextFile(snapPath);
+          if (raw) data = JSON.parse(raw);
+        } catch {}
+        if (!data) {
+          const res = await exec("augment", ["_api", "state"]);
+          if (res.code === 0 && res.stdout.trim()) data = JSON.parse(res.stdout);
+        }
+        if (data) {
           const all = data.quests ?? [];
           const candidates = all.filter(
-            (q) => q.kind === "goal" || q.kind === "domain" || q.status === "decomposed" || q.id === data.current_quest_id
+            (q) => q.kind === "goal" || q.kind === "domain" || q.status === "split" || q.id === data.current_quest_id
           );
           this.parents = candidates;
           if (data.current_quest_id && candidates.some((c) => c.id === data.current_quest_id)) {
@@ -64,11 +89,13 @@ export default class AugmentAdd extends View {
           }
         }
       } catch {}
+      this.loadingParents = false;
       cx.notify();
     });
   }
 
   dismiss() {
+    this.input?.blur();
     const overlay = props()?.overlay;
     if (overlay) closeOverlay(overlay);
   }
@@ -96,7 +123,12 @@ export default class AugmentAdd extends View {
       try {
         const res = await exec("augment", args);
         if (res.code !== 0) {
-          this.error = (res.stderr || res.stdout || "添加失败").trim();
+          let msg = (res.stderr || res.stdout || "添加失败").trim();
+          try {
+            const p = JSON.parse(res.stdout);
+            if (p?.error) msg = p.error;
+          } catch {}
+          this.error = msg;
           this.submitting = false;
           cx.notify();
           return;
@@ -104,11 +136,11 @@ export default class AugmentAdd extends View {
         const created = JSON.parse(res.stdout);
         notify({
           title: this.isGoal ? "已添加长期目标" : "已添加课题",
-          body: `[${created.id}] ${created.title}`,
+          body: created.title,
           level: "success",
         });
         this.dismiss();
-        if (openStudy && created?.id) {
+        if (openStudy && created?.id && !this.isGoal) {
           await exec("augment", ["study", created.id, "--json"]);
         }
       } catch (err) {
@@ -134,17 +166,17 @@ export default class AugmentAdd extends View {
     const pill = (id, label, active, onClick) =>
       h_flex()
         .id(id)
-        .px(9)
+        .px(10)
         .py(4)
         .rounded(6)
         .border_1()
         .border_color(active ? t.accent : t.border)
-        .bg(active ? t.accent + "22" : t.surface)
+        .bg(active ? t.selected : t.surface)
         .text_size(11.5)
         .font_medium()
         .text_color(active ? t.accent : t.muted)
         .cursor_pointer()
-        .hover((s) => s.bg(active ? t.accent + "2e" : t.raised))
+        .hover((s) => s.bg(active ? t.selected : t.raised))
         .on_click(onClick)
         .child(label);
 
@@ -174,15 +206,13 @@ export default class AugmentAdd extends View {
       .gap(12)
       .bg(t.popover)
       .text_color(t.foreground)
-      // Title bar
       .child(
         h_flex()
           .flex_none()
           .items_center()
-          .child(div().flex_1().text_size(15).font_semibold().child("添加课题 / 长期目标"))
+          .child(div().flex_1().text_size(15).font_semibold().child("添加课题"))
           .child(div().text_size(11).text_color(t.dim).child("Enter 提交 · Esc 关闭"))
       )
-      // Type selector
       .child(
         h_flex()
           .flex_none()
@@ -194,18 +224,17 @@ export default class AugmentAdd extends View {
             })
           )
           .child(
-            pill("aa-type-goal", "长期目标 (--goal)", this.isGoal, (_e, cx) => {
+            pill("aa-type-goal", "长期目标", this.isGoal, (_e, cx) => {
               this.isGoal = true;
               cx.notify();
             })
           )
       )
-      // Question input
       .child(
         v_flex()
           .flex_none()
           .gap(6)
-          .child(div().text_size(11.5).text_color(t.dim).child(this.isGoal ? "长期目标描述" : "具体问题"))
+          .child(div().text_size(11.5).text_color(t.dim).child(this.isGoal ? "目标描述" : "核心问题"))
           .child(
             Input.new(this.input)
               .h(38)
@@ -213,19 +242,18 @@ export default class AugmentAdd extends View {
               .rounded(8)
               .border_1()
               .border_color(this.inputFocused ? t.accent : t.input)
-              .bg(t.background)
+              .bg(t.surface)
               .text_size(13)
               .text_color(t.foreground)
           )
       )
-      // Parent domain picker
       .when(!this.isGoal, (el) =>
         el.child(
           v_flex()
             .flex_1()
             .min_h(0)
             .gap(6)
-            .child(div().flex_none().text_size(11.5).text_color(t.dim).child("挂接到课题树节点"))
+            .child(div().flex_none().text_size(11.5).text_color(t.dim).child("挂接父节点"))
             .child(
               v_flex()
                 .id("aa-parent-list")
@@ -263,17 +291,20 @@ export default class AugmentAdd extends View {
                           .child(div().flex_1().truncate().text_size(12).child(p.title))
                           .child(div().text_size(10.5).text_color(t.dim).child(p.id))
                       )
-                    : [div().text_size(11.5).text_color(t.dim).child("默认挂接到根课题 (root)")]
+                    : [
+                        div()
+                          .text_size(11.5)
+                          .text_color(t.dim)
+                          .child(this.loadingParents ? "正在加载课题树…" : "默认挂接到根课题"),
+                      ]
                 )
             )
         )
       )
       .when(this.isGoal, (el) => el.child(div().flex_1()))
-      // Error line
       .when(Boolean(this.error), (el) =>
         el.child(div().flex_none().text_size(11.5).text_color(t.blocked).child(this.error))
       )
-      // Actions
       .child(
         h_flex()
           .flex_none()
@@ -281,8 +312,14 @@ export default class AugmentAdd extends View {
           .gap(8)
           .justify_end()
           .child(btn("aa-cancel", "取消", false, this.submitting, () => this.dismiss()))
-          .child(btn("aa-add-study", "添加并学习", false, this.submitting, (_e, cx) => this.submit(true, cx)))
-          .child(btn("aa-submit", this.submitting ? "提交中…" : "添加课题", true, this.submitting, (_e, cx) => this.submit(false, cx)))
+          .when(!this.isGoal, (el) =>
+            el.child(btn("aa-add-study", "添加并学习", false, this.submitting, (_e, cx) => this.submit(true, cx)))
+          )
+          .child(
+            btn("aa-submit", this.submitting ? "提交中…" : "添加课题", true, this.submitting, (_e, cx) =>
+              this.submit(false, cx)
+            )
+          )
       );
   }
 }

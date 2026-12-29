@@ -1,6 +1,6 @@
 [project]
 name = "augment"
-version = "0.2.0"
+version = "0.3.0"
 description = "Cross-platform algorithmic thinking dojo running on Herdr (macOS, Linux, Windows)"
 readme = "README.md"
 license = { text = "MIT" }

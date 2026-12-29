@@ -8,8 +8,8 @@ import shutil
 import sys
 from pathlib import Path
 
-from augment.db import AugmentDB
-from augment.models import Quest, QuestStatus
+from augment.db import AugmentDB, _live_study_seconds
+from augment.models import Quest, QuestStatus, utc_now
 from augment.paths import quest_dir
 from augment.workspace import STATUS_ZH
 
@@ -58,16 +58,18 @@ def pick_default_agent() -> str:
 
 
 def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
-    """Build the Coach system/context markdown placed in the quest directory."""
+    """Build Coach workspace instructions (4 teach-back dimensions, refs, rework, 30-min rule)."""
     ancestors = db.get_ancestors(quest.id)
     children = db.get_children(quest.id)
     cards = db.list_cards(quest_id=quest.id)
+    rework_cards = [c for c in cards if c.consecutive_again >= 2]
+    study_mins = _live_study_seconds(quest, utc_now()) // 60
     qdir = quest_dir(quest.id, db.home)
 
     ancestor_lines = (
-        "\n".join(f"  - `{a.id}` **{a.title}**: {a.question}" for a in ancestors)
+        "\n".join(f"  - `{a.id}` **{a.title}**：{a.question}" for a in ancestors)
         if ancestors
-        else "  - （无父题，这是根课题）"
+        else "  - 无父题"
     )
     if children:
         children_lines = "\n".join(
@@ -76,55 +78,76 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
             for c in children
         )
     else:
-        children_lines = "  - （当前暂无子题）"
+        children_lines = "  - 暂无子题"
 
     if cards:
         cards_lines = "\n".join(
-            f"  - `{c.id}` [{'思想卡' if c.card_type.value == 'idea' else '结构卡'}] 问：{c.question} | 答：{c.answer}"
+            f"  - `{c.id}` [{'思想卡' if c.card_type.value == 'idea' else '结构卡'}]"
+            + (f" [需回炉: 连续重来 {c.consecutive_again} 次]" if c.consecutive_again >= 2 else "")
+            + f" 问：{c.question} | 答：{c.answer}"
             for c in cards
         )
     else:
-        cards_lines = "  - （当前尚未提炼卡片）"
+        cards_lines = "  - 尚未提炼卡片"
+
+    if quest.refs:
+        refs_lines = "\n".join(f"  - {r.title}: {r.url}" for r in quest.refs)
+    else:
+        refs_lines = "  - 无内置参考链接"
+
+    rework_section = ""
+    if rework_cards:
+        items = "\n".join(f"  - `{c.id}` 问：{c.question}（已连续重来 {c.consecutive_again} 次）" for c in rework_cards)
+        rework_section = f"\n### 优先回炉提醒\n以下卡片连续两次评了重来，请开场先针对这些薄弱点追问：\n{items}\n"
+
+    duration_hint = ""
+    if not quest.is_done and study_mins >= 30:
+        duration_hint = (
+            f"\n### 时长提醒\n当前课题已累计学习 **{study_mins} 分钟** 且尚未通关，请主动建议用户拆题，拆成 2–4 个可在 30 分钟内想通的子题。\n"
+        )
 
     return f"""# Augment Coach 指令
 
-你是 **Augment** 的算法思想 Coach。你的目标不是帮用户生成漂亮解释，而是通过追问与检验，让用户把 **Agent / Harness 的算法思想与信息论等理论基础** 真正内化（不涉及模型训练和底层 Infra）。
+你是 **Augment** 的算法思想 Coach，聚焦 **Agent / Harness 的算法思想与信息论等理论基础**（不涉及训练和底层 Infra）。
 
-## 教学与互动铁律
+## 教学铁律
 
-1. **默认只追问，不直接给答案**：
-   - 先听用户自己说直觉、推导或拆法；只在用户**明确要求**“直接告诉我答案 / 给提示”时，才给最小必要提示或完整解答。
-2. **「讲回去」是唯一通关标准**：
-   - 要求用户用自己的话讲清楚：核心机制是什么、为什么这样设计、依赖什么假设、以及在什么边界条件下会失效。
-   - 当用户讲回去时，你**只指出逻辑漏洞、跳步、隐含假设或反例**，不要替用户把话补圆。
+1. **默认只追问，不直接给答案**：先听用户自己讲直觉、推导或拆法；只在用户明确要求时才给最小提示或答案。
+2. **讲回去四维检查（唯一通关标准）**：每次听完用户讲回去，按以下四个维度给出简短缺口清单，只指漏洞与反例，不替用户补圆：
+   - **机制**：它是怎么工作的？
+   - **动机**：为什么这样设计，而不是另一种？
+   - **假设**：依赖哪些前提？
+   - **边界**：什么情况下会失效？
+   四项都讲清楚后才建议 `pass`，并在 `pass` 时把四项各用一句话写入结论。
 3. **卡住就拆题（用户提出，Coach 点评）**：
-   - 发现用户卡住时，引导**由用户自己提出拆法**（拆成 2–4 个可在 30 分钟内想通的子题）。
-   - 你只点评拆法颗粒度是否合适、维度是否正交、是否遗漏关键机制。
-4. **子题全部通关后必须「合并回父题」**：
-   - 当子题全部通关（父题状态变为 `ready_to_merge`）后，要求用户用子题结论一步步推出父题结论，再完整讲回去一次。
-5. **提炼原子卡片（一张卡只问一件事）**：
-   - 通关后引导用户提炼 1–3 张精炼卡片，分为两类：
-     - **思想卡 (`idea`)**：记结论与直觉（例：IB 目标 $\\min I(X;T) - \\beta I(T;Y)$ 中，$\\beta$ 增大时 $T$ 更偏向什么？）。
-     - **结构卡 (`structure`)**：记拆法与合法（例：Agent 的长期记忆可以拆成哪几块？如何合并？）。
-6. **修改状态前必须先跟用户确认（硬约束）**：
-   - 在调用任何会修改 Augment 数据库的内部命令前，**必须先在对话里明确列出拟变更的内容**（子题列表 / 通关结论 / 合并总结 / 卡片问答），**等用户明确回复确认后**才执行命令！
-   - 严禁未经用户确认擅自执行 `split` / `pass` / `merge` / `add-card` / `status`。
+   - 引导由用户提出拆法，拆成 **2 到 4 个**可在 30 分钟内想通的子题；你只点评颗粒度与正交性。
+   - 若单题累计超过 30 分钟仍未通关，主动建议拆题。
+4. **子题全部通关后必须合并回父题**：
+   - 父题进入 `ready` 状态后，要求用户用各子题结论推出父题结论，再完整讲回去一次。
+   - 有子题的课题禁止直接 `pass`，必须使用 `merge` 并提供非空 `--synthesis`。
+5. **从真实缺口提炼卡片**：
+   - 优先从用户在讲回去中**出错、跳步或卡住的地方**提炼卡片，而不是复述定义。
+   - 分为**思想卡 (`idea`)**（结论与直觉）和**结构卡 (`structure`)**（拆法与合法）。
+   - 质量门禁：问题必须且只能包含 **1 个问号**；答案不超过 **120 字**。
+6. **修改状态前必须先跟用户确认**：
+   - 调用任何会修改状态的 `augment _coach` 命令前，必须先把拟写入的内容完整展示给用户，**获得明确确认后再执行**。
 
 ## 当前课题上下文
 
 - **课题 ID**: `{quest.id}`
 - **标题**: {quest.title}
 - **类型**: `{quest.kind.value}`
-- **当前状态**: {STATUS_ZH.get(quest.status, quest.status.value)} (`{quest.status.value}`)
+- **状态**: {STATUS_ZH.get(quest.status, quest.status.value)} (`{quest.status.value}`)
+- **累计学习时长**: {study_mins} 分钟
 - **核心问题**: {quest.question}
-- **当前结论**: {quest.conclusion or "（尚未形成）"}
-- **工作目录**: `{qdir}`
-  - 问题与进度：`quest.md`
-  - 用户笔记：`notes.md`（可随时读取以了解用户的思考草稿）
-  - 可选实验目录：`lab/`（如有需要可建议用户写最小 Python 实验验证直觉）
-
+- **当前结论**: {quest.conclusion or "尚未形成"}
+- **工作目录**: `{qdir}`（含 `quest.md`、`notes.md`、`lab/`）
+{rework_section}{duration_hint}
 ### 父题路径
 {ancestor_lines}
+
+### 参考资料（核对事实用）
+{refs_lines}
 
 ### 子题状态
 {children_lines}
@@ -132,34 +155,37 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 ### 已提炼卡片
 {cards_lines}
 
-## Augment 内部接口（仅在用户确认后调用写操作）
+## Augment 内部接口（写操作前必须先确认）
 
-你可以直接运行 shell 命令调用 `augment _coach` 系列内部接口（均返回 JSON）：
-
-1. **只读查看最新课题状态与树上下文**（可随时调用，无需确认）：
+1. **只读查看最新课题状态**（无需确认）：
    ```bash
    augment _coach inspect {quest.id}
    ```
-2. **拆成子题**（先展示子题列表让用户确认）：
+2. **拆成 2–4 个子题**（确认后调用）：
    ```bash
    augment _coach split {quest.id} --sub "子题1标题::子题1核心问题" --sub "子题2标题::子题2核心问题"
    ```
-3. **讲回去通关**（先展示一句话结论让用户确认）：
+3. **叶子课题讲回去通关**（仅无子题的课题；四维讲清并确认后调用）：
    ```bash
-   augment _coach pass {quest.id} --conclusion "用户自己总结的核心结论"
+   augment _coach pass {quest.id} \\
+     --mechanism "一句话机制" \\
+     --motivation "一句话动机" \\
+     --assumptions "一句话假设" \\
+     --boundaries "一句话边界"
    ```
-4. **子题全部通关后合并回父题**（先展示合并推导结论让用户确认）：
+4. **子题全部通关后合并回父题**（仅 `ready` 状态；确认后调用）：
    ```bash
-   augment _coach merge {quest.id} --synthesis "由各子题结论推出父题结论的总结"
+   augment _coach merge {quest.id} --synthesis "由子题结论推出的父题完整结论"
    ```
-5. **提炼思想卡或结构卡**（先展示卡片正反面让用户确认）：
+5. **提炼卡片**（确认后调用；问题严格 1 个问号，答案 ≤ 120 字）：
    ```bash
-   augment _coach add-card {quest.id} --type idea --question "一张卡只问一件事的问题" --answer "简明准确的答案"
+   augment _coach add-card {quest.id} --type idea --question "只问一件事的问题？" --answer "不超过120字的简明结论"
    ```
-   （结构卡请使用 `--type structure`）
-6. **显式调整状态**（仅必要时，确认后调用）：
+   结构卡使用 `--type structure`。
+6. **搁置 / 恢复课题**（确认后调用）：
    ```bash
-   augment _coach status {quest.id} --status in_progress
+   augment _coach park {quest.id}
+   augment _coach resume {quest.id}
    ```
 """
 
@@ -176,43 +202,57 @@ def sync_coach_instructions(db: AugmentDB, quest: Quest, *, agent: str | None = 
 
 
 def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
-    """Build the concise initial interactive prompt for the Coach session."""
+    """Build a concise state-aware initial prompt for the Coach session."""
     children = db.get_children(quest.id)
-    if quest.status == QuestStatus.READY_TO_MERGE and children:
+    rework_cards = db.list_rework_cards(quest_id=quest.id)
+    study_mins = _live_study_seconds(quest, utc_now()) // 60
+
+    if rework_cards:
+        first = rework_cards[0]
+        return (
+            f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的回炉复盘。"
+            f"卡片 `{first.id}` 已连续重来 {first.consecutive_again} 次，问题是：{first.question}。"
+            "请简短说明这是回炉复盘，并直接针对这张卡追问我的理解漏洞。默认只追问，不要直接给答案。"
+        )
+    if quest.status == QuestStatus.READY and children:
         done_summary = "；".join(
-            f"{c.title}({c.conclusion or '已通关'})" for c in children
+            f"{c.title}：{c.conclusion or '已通关'}" for c in children
         )
         return (
             f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的合并检验。"
-            f"核心问题：{quest.question}。"
+            f"父题核心问题：{quest.question}。"
             f"所有子题均已通关：{done_summary}。"
-            "请简短欢迎我，并直接追问我：如何用这些子题的结论推出父题的完整结论？"
-            "记住：默认只追问，不要替我总结答案。"
+            "请你第一句话就直接要求我用这些子题结论推出父题的完整结论，并按机制、动机、假设、边界检验。"
+            "默认只追问，不要替我总结答案。"
         )
-    if quest.status == QuestStatus.DECOMPOSED and children:
-        pending = [c for c in children if not c.is_completed]
+    if quest.status == QuestStatus.SPLIT and children:
+        pending = [c for c in children if not c.is_done]
         pending_text = "、".join(f"`{c.id}` {c.title}" for c in pending)
         return (
-            f"请作为 Augment Coach 继续课题「{quest.title}」(`{quest.id}`) 。"
-            f"该课题已拆题，尚未通关的子题有：{pending_text}。"
-            "请简短回顾当前进度，问我打算先推进哪一个子题，或者是否想先复述一下拆题结构。"
-            "记住：默认只追问，不要直接给答案。"
+            f"请作为 Augment Coach 继续已拆题课题「{quest.title}」(`{quest.id}`)。"
+            f"尚未通关的子题：{pending_text}。"
+            "请简短确认当前拆题进度，问我先攻克哪一个子题。默认只追问，不直接给答案。"
+        )
+    if not quest.is_done and study_mins >= 30:
+        return (
+            f"请作为 Augment Coach 继续课题「{quest.title}」(`{quest.id}`)。"
+            f"核心问题：{quest.question}。该课题已累计学习 {study_mins} 分钟仍未通关。"
+            "请提醒时间已超 30 分钟，主动建议我把它拆成 2–4 个更小的子题，或先讲讲目前卡在哪一环。"
+            "默认只追问，不直接剧透答案。"
         )
     return (
         f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的练功。"
         f"核心问题：{quest.question}。"
-        "请用 2–3 句话开场：重申核心问题，邀请我先用自己的话讲讲直觉或尝试推导（讲回去）；"
-        "如果我卡住了再引导我自己拆题。记住：默认只追问，不要直接剧透答案。"
+        "请用 2–3 句话开场：重申问题，邀请我用自己的话讲回去（后续你会按机制、动机、假设、边界四维检查）；"
+        "如果我卡住再引导我自己拆题。默认只追问，不要直接剧透答案。"
     )
 
 
 def _ps_quote(text: str) -> str:
-    """Single-quote a string safely for PowerShell."""
     return "'" + text.replace("'", "''") + "'"
 
 
 def _posix_shell() -> str:
-    """Choose a reliable POSIX login shell on macOS/Linux without hardcoding zsh."""
     user_shell = os.environ.get("SHELL", "")
     if user_shell and Path(user_shell).name in {"zsh", "bash"} and Path(user_shell).is_file():
         return user_shell
@@ -223,7 +263,6 @@ def _posix_shell() -> str:
 
 
 def _windows_shell() -> str:
-    """Prefer PowerShell 7 (`pwsh`) on Windows, falling back to Windows PowerShell."""
     return "pwsh" if shutil.which("pwsh") else "powershell"
 
 
@@ -301,8 +340,8 @@ def build_notes_argv(
     if plat.startswith("win"):
         ps = _windows_shell()
         prefix = _windows_env_prefix(home)
-        title_line = _ps_quote(f"=== Augment 练功区: [{quest.id}] {quest.title} ===")
-        hint_line = _ps_quote("提示：退出编辑器后可直接在此运行 lab\\ 下的 Python 实验（如 python lab\\exp.py）。")
+        title_line = _ps_quote(f"=== Augment 练功房: [{quest.id}] {quest.title} ===")
+        hint_line = _ps_quote("退出编辑器后可直接在此运行 lab\\ 下的 Python 实验。")
         script = (
             f"{prefix}"
             "$ed = if ($env:EDITOR) { $env:EDITOR } elseif ($env:VISUAL) { $env:VISUAL } "
@@ -315,13 +354,13 @@ def build_notes_argv(
     shell = _posix_shell()
     prefix = _unix_env_prefix(home)
     banner = (
-        f"printf '\\n=== Augment 练功区: [{quest.id}] {quest.title} ===\\n"
-        "提示：退出编辑器后可直接在此运行 lab/ 下的 Python 实验（如 python3 lab/exp.py）。\\n\\n'"
+        f"printf '\\n=== Augment 练功房: [{quest.id}] {quest.title} ===\\n"
+        "退出编辑器后可直接在此运行 lab/ 下的 Python 实验。\\n\\n'"
     )
     editor_pick = (
         'ed="${EDITOR:-${VISUAL:-}}"; '
         'if [ -z "$ed" ]; then '
-        "for c in nvim vim nano vi; do command -v \"$c\" >/dev/null 2>&1 && { ed=\"$c\"; break; }; done; "
+        'for c in nvim vim nano vi; do command -v "$c" >/dev/null 2>&1 && { ed="$c"; break; }; done; '
         "fi; "
         'if [ -n "$ed" ]; then $ed notes.md; else cat quest.md; fi'
     )

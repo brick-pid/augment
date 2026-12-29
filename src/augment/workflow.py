@@ -1,0 +1,385 @@
+"""Core learning workflow operations separated from CLI presentation."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Iterable
+
+from augment.coach import SUPPORTED_AGENTS, normalize_agent_name, sync_coach_instructions
+from augment.db import AugmentDB
+from augment.models import (
+    Card,
+    CardType,
+    Quest,
+    QuestKind,
+    QuestRef,
+    QuestStatus,
+    ReviewLogRecord,
+)
+from augment.workspace import ensure_quest_workspace, sync_quest_and_parent_files
+
+MAX_CARD_ANSWER_CHARS = 120
+
+
+def validate_card_quality(question: str, answer: str) -> None:
+    """Enforce atomic flashcard quality rules before writing to SQLite."""
+    clean_q = question.strip()
+    clean_a = answer.strip()
+    if not clean_q:
+        raise ValueError("卡片问题不能为空。")
+    q_marks = clean_q.count("?") + clean_q.count("？")
+    if q_marks != 1:
+        raise ValueError(
+            f"一张卡只问一件事：问题必须且只能包含 1 个问号（当前检测到 {q_marks} 个），请拆卡或改写。"
+        )
+    if not clean_a:
+        raise ValueError("卡片答案不能为空。")
+    if len(clean_a) > MAX_CARD_ANSWER_CHARS:
+        raise ValueError(
+            f"卡片答案不能超过 {MAX_CARD_ANSWER_CHARS} 字（当前 {len(clean_a)} 字），请提炼为简明结论。"
+        )
+
+
+def add_quest(
+    db: AugmentDB,
+    *,
+    question: str,
+    parent_ref: str | None = None,
+    title: str | None = None,
+    goal: bool = False,
+    quest_id: str | None = None,
+    refs: Iterable[QuestRef] | None = None,
+) -> Quest:
+    """Add a quest or top-level long-term goal and sync workspace files + ui_state.json."""
+    clean_q = question.strip()
+    if not clean_q:
+        raise ValueError("课题问题不能为空。")
+
+    parent_id: str | None = None
+    if not goal:
+        if parent_ref:
+            parent_id = db.resolve_quest(parent_ref).id
+        else:
+            root = db.get_quest("root")
+            if root is not None:
+                parent_id = root.id
+
+    clean_title = title.strip() if title and title.strip() else clean_q[:48]
+    kind = QuestKind.GOAL if goal else QuestKind.QUEST
+    quest = db.create_quest(
+        title=clean_title,
+        question=clean_q,
+        parent_id=parent_id,
+        kind=kind,
+        quest_id=quest_id,
+        refs=refs,
+        sync_ui=False,
+    )
+    sync_quest_and_parent_files(db, quest.id)
+    db.export_ui_state()
+    return quest
+
+
+def pick_default_quest(db: AugmentDB) -> Quest | None:
+    """Pick the best quest to resume/start when `augment study` is called without an ID."""
+    current_id = db.get_current_quest_id()
+    if current_id:
+        current = db.get_quest(current_id)
+        if current is not None and current.status in {QuestStatus.READY, QuestStatus.ACTIVE}:
+            return current
+    rec_id = db.recommend_quest_id()
+    return db.get_quest(rec_id) if rec_id else None
+
+
+def prepare_study(
+    db: AugmentDB,
+    quest_ref: str | None = None,
+    *,
+    agent: str | None = None,
+    now: datetime | None = None,
+) -> Quest:
+    """Select quest, validate/advance state, start study timer, and sync workspace + Coach instructions."""
+    if agent:
+        norm = normalize_agent_name(agent)
+        if norm not in SUPPORTED_AGENTS:
+            raise ValueError(f"不支持的 Coach Agent: {agent}（可选: {', '.join(SUPPORTED_AGENTS)}）")
+        db.set_coach_agent(norm, sync_ui=False)
+
+    if quest_ref:
+        quest = db.resolve_quest(quest_ref)
+    else:
+        picked = pick_default_quest(db)
+        if picked is None:
+            raise ValueError("没有可学习的课题，请先运行 `augment add` 添加。")
+        quest = picked
+
+    # Advance TODO/PARKED into appropriate working state; keep READY/SPLIT/DONE intact unless rework needed.
+    rework = bool(db.list_rework_cards(quest_id=quest.id))
+    if quest.status == QuestStatus.TODO:
+        quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
+    elif quest.status == QuestStatus.PARKED:
+        quest = resume_quest(db, quest.id, now=now, sync_ui=False)
+    elif quest.status == QuestStatus.DONE and rework:
+        quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
+
+    quest = db.start_study_timer(quest.id, now=now)
+    ensure_quest_workspace(db, quest.id)
+    sync_coach_instructions(db, quest, agent=agent)
+    db.set_current_quest_id(quest.id, sync_ui=True)
+    return quest
+
+
+def split_quest(
+    db: AugmentDB,
+    quest_ref: str,
+    subquests: Iterable[tuple[str, str | None]],
+    *,
+    now: datetime | None = None,
+) -> tuple[Quest, list[Quest]]:
+    """Decompose a quest into 2–4 subquests and transition parent to `split`."""
+    parent = db.resolve_quest(quest_ref)
+    items = [(t.strip(), (q or t).strip()) for t, q in subquests if (t or q or "").strip()]
+    if not (2 <= len(items) <= 4):
+        raise ValueError(f"拆题需要 2 到 4 个子题（当前 {len(items)} 个），确保每个子题可在 30 分钟内想通。")
+
+    updated_parent = db.transition_status(
+        parent.id,
+        QuestStatus.SPLIT,
+        flush_timer=True,
+        now=now,
+        sync_ui=False,
+    )
+
+    child_kind = QuestKind.DOMAIN if parent.kind == QuestKind.GOAL else QuestKind.QUEST
+    created: list[Quest] = []
+    for title, question in items:
+        child = db.create_quest(
+            title=title,
+            question=question,
+            parent_id=parent.id,
+            kind=child_kind,
+            status=QuestStatus.TODO,
+            sync_ui=False,
+        )
+        ensure_quest_workspace(db, child.id)
+        sync_coach_instructions(db, child)
+        created.append(child)
+
+    sync_quest_and_parent_files(db, updated_parent.id)
+    sync_coach_instructions(db, updated_parent)
+    db.export_ui_state(now=now)
+    refreshed_parent = db.get_quest(updated_parent.id) or updated_parent
+    return refreshed_parent, created
+
+
+def format_teachback_conclusion(
+    *,
+    conclusion: str = "",
+    mechanism: str = "",
+    motivation: str = "",
+    assumptions: str = "",
+    boundaries: str = "",
+) -> str:
+    """Format optional 4-dimension teach-back summary into a single concise conclusion."""
+    dims = [
+        ("机制", mechanism.strip()),
+        ("动机", motivation.strip()),
+        ("假设", assumptions.strip()),
+        ("边界", boundaries.strip()),
+    ]
+    present = [(label, val) for label, val in dims if val]
+    if present:
+        dim_text = "\n".join(f"- **{label}**：{val}" for label, val in present)
+        if conclusion.strip():
+            return f"{conclusion.strip()}\n\n{dim_text}"
+        return dim_text
+    return conclusion.strip()
+
+
+def pass_quest(
+    db: AugmentDB,
+    quest_ref: str,
+    *,
+    conclusion: str = "",
+    mechanism: str = "",
+    motivation: str = "",
+    assumptions: str = "",
+    boundaries: str = "",
+    now: datetime | None = None,
+) -> tuple[Quest, Quest | None]:
+    """Pass a leaf quest after teach-back. Strictly rejects quests that have children."""
+    quest = db.resolve_quest(quest_ref)
+    children = db.get_children(quest.id)
+    if children:
+        raise ValueError("该课题已拆出子题，禁止直接 pass；请等全部子题通关后使用 merge 合并。")
+
+    final_conclusion = format_teachback_conclusion(
+        conclusion=conclusion,
+        mechanism=mechanism,
+        motivation=motivation,
+        assumptions=assumptions,
+        boundaries=boundaries,
+    )
+    if not final_conclusion:
+        raise ValueError("pass 通关需要提供结论（--conclusion 或四维讲回去摘要）。")
+
+    updated = db.transition_status(
+        quest.id,
+        QuestStatus.DONE,
+        conclusion=final_conclusion,
+        flush_timer=True,
+        now=now,
+        sync_ui=False,
+    )
+    sync_quest_and_parent_files(db, updated.id)
+    sync_coach_instructions(db, updated)
+    parent = db.get_quest(updated.parent_id) if updated.parent_id else None
+    if parent is not None:
+        sync_coach_instructions(db, parent)
+    db.export_ui_state(now=now)
+    return updated, parent
+
+
+def merge_quest(
+    db: AugmentDB,
+    quest_ref: str,
+    *,
+    synthesis: str,
+    now: datetime | None = None,
+) -> tuple[Quest, Quest | None]:
+    """Merge completed child conclusions back into a `ready` parent quest."""
+    quest = db.resolve_quest(quest_ref)
+    clean_synthesis = synthesis.strip()
+    if not clean_synthesis:
+        raise ValueError("合并回父题必须提供非空的 --synthesis 推导结论。")
+
+    children = db.get_children(quest.id)
+    if not children:
+        raise ValueError(f"课题 {quest.id} 没有子题，请使用 pass 通关。")
+
+    incomplete = [c for c in children if not c.is_done]
+    if incomplete:
+        names = ", ".join(f"{c.id}({c.status.value})" for c in incomplete)
+        raise ValueError(f"仍有子题未通关，不能合并: {names}")
+
+    if quest.status != QuestStatus.READY:
+        raise ValueError(f"课题当前状态为 {quest.status.value}，仅 ready 状态可以合并。")
+
+    updated = db.transition_status(
+        quest.id,
+        QuestStatus.DONE,
+        conclusion=clean_synthesis,
+        flush_timer=True,
+        now=now,
+        sync_ui=False,
+    )
+    sync_quest_and_parent_files(db, updated.id)
+    sync_coach_instructions(db, updated)
+    parent = db.get_quest(updated.parent_id) if updated.parent_id else None
+    if parent is not None:
+        sync_coach_instructions(db, parent)
+    db.export_ui_state(now=now)
+    return updated, parent
+
+
+def park_quest(db: AugmentDB, quest_ref: str, *, now: datetime | None = None) -> Quest:
+    """Park a non-done quest."""
+    quest = db.resolve_quest(quest_ref)
+    updated = db.transition_status(
+        quest.id,
+        QuestStatus.PARKED,
+        flush_timer=True,
+        now=now,
+        sync_ui=False,
+    )
+    sync_quest_and_parent_files(db, updated.id)
+    sync_coach_instructions(db, updated)
+    db.export_ui_state(now=now)
+    return updated
+
+
+def resume_quest(
+    db: AugmentDB,
+    quest_ref: str,
+    *,
+    now: datetime | None = None,
+    sync_ui: bool = True,
+) -> Quest:
+    """Resume a parked (or done-for-rework) quest into its appropriate state."""
+    quest = db.resolve_quest(quest_ref)
+    if quest.status not in {QuestStatus.PARKED, QuestStatus.DONE}:
+        raise ValueError(f"课题 {quest.id} 当前状态为 {quest.status.value}，仅 parked 或 done 可 resume。")
+
+    children = db.get_children(quest.id)
+    if children and all(c.is_done for c in children) and quest.status == QuestStatus.PARKED:
+        target = QuestStatus.READY
+        allow_ready = True
+    elif children and not all(c.is_done for c in children):
+        target = QuestStatus.SPLIT
+        allow_ready = False
+    else:
+        target = QuestStatus.ACTIVE
+        allow_ready = False
+
+    updated = db.transition_status(
+        quest.id,
+        target,
+        allow_system_ready=allow_ready,
+        now=now,
+        sync_ui=False,
+    )
+    sync_quest_and_parent_files(db, updated.id)
+    sync_coach_instructions(db, updated)
+    if sync_ui:
+        db.export_ui_state(now=now)
+    return updated
+
+
+def add_card(
+    db: AugmentDB,
+    quest_ref: str,
+    *,
+    card_type: CardType,
+    question: str,
+    answer: str,
+) -> tuple[Card, Quest]:
+    """Validate card quality and add an idea or structure flashcard."""
+    validate_card_quality(question, answer)
+    quest = db.resolve_quest(quest_ref)
+    card = db.create_card(
+        quest_id=quest.id,
+        card_type=card_type,
+        question=question,
+        answer=answer,
+        sync_ui=False,
+    )
+    refreshed = db.get_quest(quest.id)
+    assert refreshed is not None
+    sync_quest_and_parent_files(db, refreshed.id)
+    sync_coach_instructions(db, refreshed)
+    db.export_ui_state()
+    return card, refreshed
+
+
+def review_card(
+    db: AugmentDB,
+    card_id: str,
+    rating: int,
+    *,
+    now: datetime | None = None,
+    duration_ms: int | None = None,
+) -> tuple[Card, ReviewLogRecord]:
+    """Record a card review and sync quest files if rework flag changes."""
+    updated, log = db.review_card(
+        card_id,
+        rating,
+        now=now,
+        duration_ms=duration_ms,
+        sync_ui=False,
+    )
+    quest = db.get_quest(updated.quest_id)
+    if quest is not None:
+        sync_quest_and_parent_files(db, quest.id)
+        sync_coach_instructions(db, quest)
+    db.export_ui_state(now=now)
+    return updated, log

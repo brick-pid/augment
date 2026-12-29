@@ -1,57 +1,59 @@
-"""FSRS spaced-repetition scheduler wrapper using the `fsrs` library."""
+"""FSRS spaced-repetition scheduler wrapper with lazy library import for fast CLI startup."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
-
-import fsrs as fsrs_lib
+from typing import Any
 
 from augment.models import Card, ReviewLogRecord, iso_utc, parse_iso_utc, utc_now
 
-RATING_MAP: dict[int, fsrs_lib.Rating] = {
-    1: fsrs_lib.Rating.Again,
-    2: fsrs_lib.Rating.Hard,
-    3: fsrs_lib.Rating.Good,
-    4: fsrs_lib.Rating.Easy,
-}
-
 RATING_LABELS: dict[int, str] = {
-    1: "Again (重来)",
-    2: "Hard (困难)",
-    3: "Good (良好)",
-    4: "Easy (简单)",
-}
-
-STATE_LABELS: dict[int, str] = {
-    1: "Learning",
-    2: "Review",
-    3: "Relearning",
+    1: "重来",
+    2: "困难",
+    3: "良好",
+    4: "简单",
 }
 
 
-def make_scheduler(enable_fuzzing: bool = False) -> fsrs_lib.Scheduler:
-    """Create the default FSRS scheduler."""
-    return fsrs_lib.Scheduler(enable_fuzzing=enable_fuzzing)
+def _fsrs() -> Any:
+    import fsrs as fsrs_lib
+
+    return fsrs_lib
 
 
-def new_fsrs_card_dict(now: datetime | None = None) -> dict:
-    """Create an initial serialized FSRS card dictionary due immediately."""
+def _rating_enum(rating: int) -> Any:
+    fsrs_lib = _fsrs()
+    mapping = {
+        1: fsrs_lib.Rating.Again,
+        2: fsrs_lib.Rating.Hard,
+        3: fsrs_lib.Rating.Good,
+        4: fsrs_lib.Rating.Easy,
+    }
+    if rating not in mapping:
+        raise ValueError(f"无效评分 {rating!r}，请输入 1 到 4。")
+    return mapping[rating]
+
+
+def make_scheduler(enable_fuzzing: bool = False) -> Any:
+    return _fsrs().Scheduler(enable_fuzzing=enable_fuzzing)
+
+
+def new_fsrs_card_dict(now: datetime | None = None) -> dict[str, Any]:
     ts = now or utc_now()
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
-    card = fsrs_lib.Card(due=ts)
+    card = _fsrs().Card(due=ts)
     return card.to_dict()
 
 
-def deserialize_fsrs_card(card: Card) -> fsrs_lib.Card:
-    data = json.loads(card.fsrs_card_json)
-    return fsrs_lib.Card.from_dict(data)
+def deserialize_fsrs_card(card: Card) -> Any:
+    return _fsrs().Card.from_dict(json.loads(card.fsrs_card_json))
 
 
 def format_interval(delta_seconds: float) -> str:
-    """Format a review interval into concise Chinese/human text."""
+    """Format a review interval into short Chinese text."""
     seconds = max(0, int(round(delta_seconds)))
     if seconds < 60:
         return f"{seconds}秒"
@@ -80,15 +82,15 @@ class RatingPreview:
 
 
 def preview_ratings(card: Card, now: datetime | None = None) -> list[RatingPreview]:
-    """Compute next due intervals for all four ratings without mutating the card."""
+    """Compute next due intervals for ratings 1..4 without mutating the card."""
     ts = now or utc_now()
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
     scheduler = make_scheduler(enable_fuzzing=False)
     previews: list[RatingPreview] = []
-    for rating_int, rating_enum in RATING_MAP.items():
+    for rating_int in (1, 2, 3, 4):
         fsrs_card = deserialize_fsrs_card(card)
-        next_card, _ = scheduler.review_card(fsrs_card, rating_enum, review_datetime=ts)
+        next_card, _ = scheduler.review_card(fsrs_card, _rating_enum(rating_int), review_datetime=ts)
         delta = (next_card.due - ts).total_seconds()
         previews.append(
             RatingPreview(
@@ -109,9 +111,8 @@ def apply_review(
     duration_ms: int | None = None,
     enable_fuzzing: bool = False,
 ) -> tuple[Card, ReviewLogRecord]:
-    """Apply an FSRS rating (1..4) to a Card and return (updated_card, review_log)."""
-    if rating not in RATING_MAP:
-        raise ValueError(f"Invalid rating {rating!r}; expected 1 (Again), 2 (Hard), 3 (Good), or 4 (Easy).")
+    """Apply an FSRS rating (1..4) and track consecutive Again count."""
+    rating_enum = _rating_enum(rating)
     ts = now or utc_now()
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
@@ -121,7 +122,7 @@ def apply_review(
     previous_due = card.due_at
     next_card, fsrs_log = scheduler.review_card(
         fsrs_card,
-        RATING_MAP[rating],
+        rating_enum,
         review_datetime=ts,
         review_duration=duration_ms,
     )
@@ -130,6 +131,8 @@ def apply_review(
     reviewed_iso = iso_utc(ts)
 
     lapses = card.lapses + (1 if rating == 1 and card.reps > 0 else 0)
+    consecutive_again = (card.consecutive_again + 1) if rating == 1 else 0
+
     updated = card.model_copy(
         update={
             "fsrs_card_json": json.dumps(next_dict, ensure_ascii=False),
@@ -139,6 +142,7 @@ def apply_review(
             "difficulty": next_card.difficulty,
             "reps": card.reps + 1,
             "lapses": lapses,
+            "consecutive_again": consecutive_again,
             "last_review_at": reviewed_iso,
             "updated_at": reviewed_iso,
         }

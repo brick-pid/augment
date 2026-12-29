@@ -1,3 +1,3 @@
-"""Augment: Algorithmic thinking dojo running on Herdr."""
+"""Augment: Cross-platform algorithmic thinking dojo running on Herdr."""
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"

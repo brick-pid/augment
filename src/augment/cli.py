@@ -1,32 +1,22 @@
-"""Typer CLI for Augment: user commands, Coach internal interface, and Mod JSON API."""
+"""Thin Typer CLI for Augment with lazy heavy imports (< 200ms cold start).
+
+User-visible commands strictly remain: augment, add, study, review.
+"""
 
 from __future__ import annotations
 
 import json
+import sys
 import time
+from pathlib import Path
 from typing import Annotated, Optional
 
 import typer
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
-from rich.tree import Tree
 
-from augment.coach import SUPPORTED_AGENTS, normalize_agent_name, sync_coach_instructions
 from augment.db import AugmentDB
-from augment.fsrs import format_interval, preview_ratings
-from augment.herdr import HerdrError, install_herdr_assets, open_study_in_herdr
-from augment.models import CardType, Quest, QuestKind, QuestStatus, parse_iso_utc, utc_now
+from augment.models import CardType, Quest, QuestStatus, parse_iso_utc, utc_now
 from augment.paths import quest_dir
-from augment.workspace import (
-    STATUS_ZH,
-    ensure_quest_workspace,
-    ensure_seeded,
-    sync_quest_and_parent_files,
-)
-
-console = Console()
-err_console = Console(stderr=True)
+from augment.workspace import STATUS_ZH, ensure_seeded
 
 app = typer.Typer(
     name="augment",
@@ -35,18 +25,18 @@ app = typer.Typer(
     no_args_is_help=False,
 )
 
-coach_app = typer.Typer(help="内部接口：供 Coach 在用户确认后更新课题与卡片状态。")
-api_app = typer.Typer(help="内部接口：供 Herdr Mod 查询与触发动作。")
+coach_app = typer.Typer(help="内部接口：供 Coach 在用户确认后更新状态。")
+api_app = typer.Typer(help="内部接口：调试与 Mod 写操作。")
 app.add_typer(coach_app, name="_coach", hidden=True)
 app.add_typer(api_app, name="_api", hidden=True)
 
 STATUS_STYLE: dict[QuestStatus, tuple[str, str]] = {
     QuestStatus.TODO: ("○", "dim"),
-    QuestStatus.IN_PROGRESS: ("●", "cyan"),
-    QuestStatus.DECOMPOSED: ("◇", "yellow"),
-    QuestStatus.READY_TO_MERGE: ("★", "magenta bold"),
-    QuestStatus.PASSED: ("✓", "green"),
-    QuestStatus.MASTERED: ("✦", "bright_green bold"),
+    QuestStatus.ACTIVE: ("●", "cyan"),
+    QuestStatus.SPLIT: ("◇", "yellow"),
+    QuestStatus.READY: ("★", "magenta bold"),
+    QuestStatus.DONE: ("✓", "green"),
+    QuestStatus.PARKED: ("◌", "bright_black"),
 }
 
 
@@ -56,58 +46,55 @@ def _open_db() -> AugmentDB:
     return db
 
 
-def _pick_default_quest(db: AugmentDB) -> Quest | None:
-    current_id = db.get_current_quest_id()
-    if current_id:
-        q = db.get_quest(current_id)
-        if q is not None:
-            return q
-    ordered = [q for q, _ in db.list_tree_ordered()]
-    for preferred in (QuestStatus.READY_TO_MERGE, QuestStatus.IN_PROGRESS):
-        for q in ordered:
-            if q.status == preferred:
-                return q
-    for q in ordered:
-        if q.kind == QuestKind.QUEST and q.status == QuestStatus.TODO:
-            return q
-    return ordered[0] if ordered else None
+def _echo_err(msg: str) -> None:
+    typer.echo(f"错误: {msg}", err=True)
 
 
 def _render_dashboard(db: AugmentDB) -> None:
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.tree import Tree
+
+    console = Console()
     state = db.build_ui_state()
     current = db.get_quest(state.current_quest_id) if state.current_quest_id else None
+    rec = db.get_quest(state.today_recommended_quest_id) if state.today_recommended_quest_id else None
 
     header_lines: list[str] = []
     if current:
         icon, style = STATUS_STYLE[current.status]
         header_lines.append(
-            f"当前课题: [{style}]{icon} \\[{current.id}] {current.title}[/{style}]"
-            f"  ({STATUS_ZH[current.status]})"
+            f"当前课题: [{style}]{icon} \\[{current.id}] {current.title}[/{style}]  {STATUS_ZH[current.status]}"
         )
         header_lines.append(f"核心问题: {current.question}")
+    elif rec:
+        header_lines.append(f"今日建议: [cyan]\\[{rec.id}] {rec.title}[/cyan]")
     else:
-        header_lines.append("当前课题: 尚未开始（运行 `augment study` 开始第一个课题）")
+        header_lines.append("当前课题: 尚未开始")
 
     due = state.stats.due_cards
     due_color = "yellow bold" if due > 0 else "green"
     header_lines.append(
         f"到期卡片: [{due_color}]{due}[/{due_color}] / {state.stats.total_cards}"
-        f"  |  今日已复习: {state.stats.reviews_today}"
+        f"  |  今日复习: {state.stats.reviews_today}"
         f"  |  Coach: [cyan]{state.coach_agent}[/cyan]"
     )
 
-    ready_nodes = [q for q in state.quests if q.status == QuestStatus.READY_TO_MERGE.value]
+    ready_nodes = [q for q in state.quests if q.status == QuestStatus.READY.value]
     if ready_nodes:
         ready_text = "、".join(f"\\[{q.id}] {q.title}" for q in ready_nodes)
-        header_lines.append(f"[magenta bold]★ 待合并回父题[/magenta bold]: {ready_text}")
+        header_lines.append(f"[magenta bold]★ 待合并[/magenta bold]: {ready_text}")
+
+    rework_nodes = [q for q in state.quests if q.needs_rework]
+    if rework_nodes:
+        rw_text = "、".join(f"\\[{q.id}] {q.title}" for q in rework_nodes)
+        header_lines.append(f"[red bold]! 需回炉[/red bold]: {rw_text}")
 
     console.print(Panel("\n".join(header_lines), title="Augment 练功房", border_style="blue"))
 
-    # Build Rich tree of quests
     nodes_by_parent: dict[str | None, list[Quest]] = {}
     for q, _ in db.list_tree_ordered():
         nodes_by_parent.setdefault(q.parent_id, []).append(q)
-
     node_meta = {n.id: n for n in state.quests}
 
     def format_node(q: Quest) -> str:
@@ -116,13 +103,15 @@ def _render_dashboard(db: AugmentDB) -> None:
         parts = [f"[{style}]{icon}[/{style}] [bold]{q.title}[/bold] [dim]\\[{q.id}][/dim]"]
         if state.current_quest_id == q.id:
             parts.append("[black on cyan] 当前 [/black on cyan]")
+        if meta.needs_rework:
+            parts.append("[white on red] 需回炉 [/white on red]")
         if meta.children_total > 0:
-            parts.append(f"[dim]({meta.children_passed}/{meta.children_total})[/dim]")
+            parts.append(f"[dim]{meta.children_done}/{meta.children_total}[/dim]")
         if meta.cards_count > 0:
-            card_tag = f"🃏{meta.cards_count}"
+            tag = f"卡{meta.cards_count}"
             if meta.due_cards_count > 0:
-                card_tag += f" [yellow]({meta.due_cards_count}到期)[/yellow]"
-            parts.append(card_tag)
+                tag += f" [yellow]到期{meta.due_cards_count}[/yellow]"
+            parts.append(tag)
         return " ".join(parts)
 
     def add_children(branch: Tree, parent_id: str) -> None:
@@ -130,17 +119,16 @@ def _render_dashboard(db: AugmentDB) -> None:
             sub = branch.add(format_node(child))
             add_children(sub, child.id)
 
-    roots = nodes_by_parent.get(None, [])
-    for root in roots:
+    for root in nodes_by_parent.get(None, []):
         tree = Tree(format_node(root))
         add_children(tree, root.id)
         console.print(tree)
 
     tips: list[str] = []
     if due > 0:
-        tips.append("`augment review` 复习到期卡片")
-    tips.append("`augment study \\[id]` 进入练功房")
-    tips.append('`augment add "问题..."` 添加新课题')
+        tips.append("augment review")
+    tips.append("augment study [id]")
+    tips.append('augment add "问题..."')
     console.print(f"\n[dim]下一步: {'  ·  '.join(tips)}[/dim]")
 
 
@@ -161,109 +149,100 @@ def main(
 
 @app.command("add")
 def cmd_add(
-    question: Annotated[str, typer.Argument(help="具体问题，或长期目标描述")],
-    parent: Annotated[Optional[str], typer.Option("--parent", "-p", help="父课题 ID（默认挂到根课题或当前能力域）")] = None,
-    title: Annotated[Optional[str], typer.Option("--title", "-t", help="简短标题（默认取问题前文）")] = None,
+    question: Annotated[str, typer.Argument(help="具体问题或长期目标")],
+    parent: Annotated[Optional[str], typer.Option("--parent", "-p", help="父课题 ID")] = None,
+    title: Annotated[Optional[str], typer.Option("--title", "-t", help="简短标题")] = None,
     goal: Annotated[bool, typer.Option("--goal", "-g", help="作为顶层长期目标添加")] = False,
     quest_id: Annotated[Optional[str], typer.Option("--id", help="自定义课题 ID")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="输出 JSON")] = False,
 ) -> None:
-    """添加课题或长期目标，并挂到课题树上。"""
-    with _open_db() as db:
-        parent_id: str | None = None
-        if not goal:
-            if parent:
-                try:
-                    parent_quest = db.resolve_quest(parent)
-                except (KeyError, ValueError) as exc:
-                    err_console.print(f"[red]错误:[/red] {exc}")
-                    raise typer.Exit(1) from exc
-                parent_id = parent_quest.id
-            else:
-                # Prefer root if present so new questions hang cleanly on the quest tree.
-                root = db.get_quest("root")
-                if root is not None:
-                    parent_id = root.id
+    """添加课题或长期目标。"""
+    from augment import workflow
 
-        clean_q = question.strip()
-        clean_title = (title.strip() if title else clean_q[:48])
-        kind = QuestKind.GOAL if goal else QuestKind.QUEST
+    with _open_db() as db:
         try:
-            quest = db.create_quest(
-                title=clean_title,
-                question=clean_q,
-                parent_id=parent_id,
-                kind=kind,
+            quest = workflow.add_quest(
+                db,
+                question=question,
+                parent_ref=parent,
+                title=title,
+                goal=goal,
                 quest_id=quest_id,
-                sync_ui=False,
             )
         except (KeyError, ValueError) as exc:
-            err_console.print(f"[red]错误:[/red] {exc}")
+            if as_json:
+                typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            else:
+                _echo_err(str(exc))
             raise typer.Exit(1) from exc
-
-        sync_quest_and_parent_files(db, quest.id)
-        db.export_ui_state()
 
         if as_json:
             typer.echo(quest.model_dump_json(indent=2))
             return
 
-        parent_label = f"`{quest.parent_id}`" if quest.parent_id else "顶层长期目标"
-        console.print(
-            f"[green]✓ 已添加课题[/green] [bold]\\[{quest.id}][/bold] {quest.title}\n"
-            f"  挂接位置: {parent_label}\n"
-            f"  工作目录: {quest_dir(quest.id, db.home)}\n"
-            f"  [dim]运行 `augment study {quest.id}` 开始学习[/dim]"
-        )
+        parent_label = quest.parent_id or "顶层长期目标"
+        typer.echo(f"✓ 已添加课题 [{quest.id}] {quest.title}")
+        typer.echo(f"  父节点: {parent_label}")
+        typer.echo(f"  目录: {quest_dir(quest.id, db.home)}")
 
 
 @app.command("study")
 def cmd_study(
-    quest_ref: Annotated[Optional[str], typer.Argument(help="课题 ID 或标题关键词；留空继续上次课题")] = None,
-    no_herdr: Annotated[bool, typer.Option("--no-herdr", help="仅切换本地状态并准备文件，不操作 Herdr 窗口")] = False,
-    lab: Annotated[bool, typer.Option("--lab", help="在中间栏下方同时打开 lab/ 终端")] = False,
-    agent: Annotated[Optional[str], typer.Option("--agent", help="覆盖 Coach Agent (agy/claude/codex/pi/gemini)")] = None,
+    quest_ref: Annotated[Optional[str], typer.Argument(help="课题 ID 或关键词；留空继续上次")] = None,
+    no_herdr: Annotated[bool, typer.Option("--no-herdr", help="仅准备本地文件，不操作 Herdr 窗口")] = False,
+    lab: Annotated[bool, typer.Option("--lab", help="同时在中栏下方打开 lab 终端")] = False,
+    agent: Annotated[Optional[str], typer.Option("--agent", help="指定 Coach Agent")] = None,
+    force: Annotated[bool, typer.Option("--force", "-f", help="Coach 正在回答时强制切换")] = False,
     as_json: Annotated[bool, typer.Option("--json", help="输出 JSON")] = False,
 ) -> None:
-    """进入练功房学习，自动切换到 Herdr 三栏 Layout；不带 id 继续上次。"""
+    """进入练功房学习；不带 id 继续上次。"""
+    from augment import workflow
+    from augment.herdr import CoachBusyError, HerdrError, open_study_in_herdr
+
     with _open_db() as db:
-        if agent:
-            norm = normalize_agent_name(agent)
-            if norm not in SUPPORTED_AGENTS:
-                err_console.print(f"[red]不支持的 Coach Agent:[/red] {agent}（可选: {', '.join(SUPPORTED_AGENTS)}）")
-                raise typer.Exit(1)
-            db.set_coach_agent(norm, sync_ui=False)
-            agent = norm
+        try:
+            quest = workflow.prepare_study(db, quest_ref, agent=agent)
+        except (KeyError, ValueError) as exc:
+            if as_json:
+                typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            else:
+                _echo_err(str(exc))
+            raise typer.Exit(1) from exc
 
-        if quest_ref:
-            try:
-                quest = db.resolve_quest(quest_ref)
-            except (KeyError, ValueError) as exc:
-                err_console.print(f"[red]错误:[/red] {exc}")
-                raise typer.Exit(1) from exc
-        else:
-            quest = _pick_default_quest(db)
-            if quest is None:
-                err_console.print("[red]没有可学习的课题，请先运行 `augment add` 添加。[/red]")
-                raise typer.Exit(1)
-
-        if quest.status == QuestStatus.TODO:
-            quest = db.update_quest(quest.id, status=QuestStatus.IN_PROGRESS, sync_ui=False)
-
-        qdir = ensure_quest_workspace(db, quest.id)
-        sync_coach_instructions(db, quest)
-        db.set_current_quest_id(quest.id, sync_ui=True)
-
+        qdir = quest_dir(quest.id, db.home)
         launch_info = None
         if not no_herdr:
             try:
-                launch_info = open_study_in_herdr(db, quest, agent=agent, open_lab=lab)
+                launch_info = open_study_in_herdr(db, quest, agent=agent, open_lab=lab, force=force)
+            except CoachBusyError as exc:
+                if not as_json and sys.stdin.isatty():
+                    if typer.confirm("Coach 正在回答，确认中断并切换课题？", default=False):
+                        launch_info = open_study_in_herdr(db, quest, agent=agent, open_lab=lab, force=True)
+                    else:
+                        typer.echo("已取消切换。")
+                        raise typer.Exit(0) from exc
+                else:
+                    if as_json:
+                        typer.echo(
+                            json.dumps(
+                                {
+                                    "ok": False,
+                                    "busy": True,
+                                    "coach_terminal": exc.coach_terminal,
+                                    "quest_id": quest.id,
+                                    "error": str(exc),
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
+                    else:
+                        _echo_err(str(exc))
+                    raise typer.Exit(2) from exc
             except HerdrError as exc:
                 if as_json:
                     typer.echo(json.dumps({"ok": False, "quest_id": quest.id, "error": str(exc)}, ensure_ascii=False))
-                    raise typer.Exit(1) from exc
-                err_console.print(f"[yellow]Herdr 切换失败:[/yellow] {exc}")
-                err_console.print(f"[dim]本地课题目录已准备好: {qdir}[/dim]")
+                else:
+                    _echo_err(f"Herdr 切换失败: {exc}")
                 raise typer.Exit(1) from exc
 
         payload = {
@@ -277,8 +256,8 @@ def cmd_study(
                 {
                     "space_id": launch_info.space_id,
                     "tab_id": launch_info.tab_id,
-                    "reused_tab": launch_info.reused_tab,
                     "coach_terminal": launch_info.coach_terminal,
+                    "killed_coaches": launch_info.killed_coaches,
                 }
                 if launch_info
                 else None
@@ -288,40 +267,33 @@ def cmd_study(
             typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
             return
 
-        mode_text = "已切回已有练功 Tab" if (launch_info and launch_info.reused_tab) else "已打开三栏练功房"
-        if no_herdr:
-            mode_text = "已准备本地练功目录（--no-herdr）"
-        console.print(
-            Panel(
-                f"[bold]{quest.title}[/bold] [dim]\\[{quest.id}][/dim]\n"
-                f"问题: {quest.question}\n"
-                f"目录: {qdir}\n"
-                f"Coach: {db.get_coach_agent()}  |  状态: {mode_text}",
-                title="Augment Study",
-                border_style="cyan",
-            )
-        )
+        typer.echo(f"● [{quest.id}] {quest.title}")
+        typer.echo(f"  问题: {quest.question}")
+        typer.echo(f"  目录: {qdir}")
+        typer.echo(f"  Coach: {db.get_coach_agent()}")
 
 
 @app.command("review")
 def cmd_review(
-    minutes: Annotated[float, typer.Option("--minutes", "-m", help="目标复习时长（分钟，默认 2 分钟）")] = 2.0,
+    minutes: Annotated[float, typer.Option("--minutes", "-m", help="目标复习时长，默认 2 分钟")] = 2.0,
     limit: Annotated[Optional[int], typer.Option("--limit", "-n", help="最多复习卡片数")] = None,
-    card_id: Annotated[Optional[str], typer.Option("--card-id", help="非交互模式：指定卡片 ID")] = None,
-    rating: Annotated[Optional[int], typer.Option("--rating", help="非交互模式：评分 1=Again 2=Hard 3=Good 4=Easy")] = None,
+    card_id: Annotated[Optional[str], typer.Option("--card-id", help="指定卡片 ID")] = None,
+    rating: Annotated[Optional[int], typer.Option("--rating", help="评分 1 到 4")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="输出 JSON")] = False,
 ) -> None:
-    """复习到期卡片（FSRS 调度，默认 2 分钟轻复习）。"""
+    """复习到期卡片。"""
+    from augment import workflow
+    from augment.fsrs import format_interval, preview_ratings
+
     with _open_db() as db:
-        # Non-interactive single-card rating mode
         if card_id is not None:
             if rating is None:
-                err_console.print("[red]指定 --card-id 时必须同时提供 --rating (1..4)。[/red]")
+                _echo_err("指定 --card-id 时必须提供 --rating。")
                 raise typer.Exit(1)
             try:
-                updated, log = db.review_card(card_id, rating)
+                updated, log = workflow.review_card(db, card_id, rating)
             except (KeyError, ValueError) as exc:
-                err_console.print(f"[red]错误:[/red] {exc}")
+                _echo_err(str(exc))
                 raise typer.Exit(1) from exc
             if as_json:
                 typer.echo(
@@ -337,19 +309,14 @@ def cmd_review(
                 )
                 return
             delta = (parse_iso_utc(updated.due_at) - utc_now()).total_seconds()
-            console.print(
-                f"[green]✓ 已复习卡片 {updated.id}[/green]  下次复习: {format_interval(delta)}"
-            )
+            typer.echo(f"✓ 已复习 {updated.id}，下次复习约 {format_interval(delta)} 后。")
             return
 
         due_cards = db.list_due_cards(limit=limit)
         if as_json:
             typer.echo(
                 json.dumps(
-                    {
-                        "due_count": len(due_cards),
-                        "cards": [c.model_dump() for c in due_cards],
-                    },
+                    {"due_count": len(due_cards), "cards": [c.model_dump() for c in due_cards]},
                     indent=2,
                     ensure_ascii=False,
                 )
@@ -357,13 +324,14 @@ def cmd_review(
             return
 
         if not due_cards:
-            console.print("[green]✓ 当前没有到期卡片，今天已清空！[/green]")
+            typer.echo("✓ 当前没有到期卡片。")
             return
 
-        console.print(
-            f"[bold cyan]开始 FSRS 复习[/bold cyan]：共 {len(due_cards)} 张到期卡片"
-            f"（目标 {minutes:g} 分钟，输入 q 可随时结束）\n"
-        )
+        from rich.console import Console
+        from rich.panel import Panel
+
+        console = Console()
+        console.print(f"[bold cyan]开始复习[/bold cyan]：共 {len(due_cards)} 张到期卡片，输入 q 退出。\n")
         session_start = time.monotonic()
         budget_sec = max(10.0, minutes * 60.0)
         reviewed = 0
@@ -371,11 +339,7 @@ def cmd_review(
         for idx, card in enumerate(due_cards, start=1):
             elapsed = time.monotonic() - session_start
             if reviewed > 0 and elapsed >= budget_sec:
-                cont = typer.confirm(
-                    f"已复习 {reviewed} 张（用时 {elapsed / 60:.1f} 分钟），是否继续下一张？",
-                    default=False,
-                )
-                if not cont:
+                if not typer.confirm(f"已复习 {reviewed} 张，是否继续？", default=False):
                     break
 
             quest = db.get_quest(card.quest_id)
@@ -385,68 +349,63 @@ def cmd_review(
 
             console.print(
                 Panel(
-                    f"[{badge_color}]\\[{ctype}][/{badge_color}] [dim]{quest_label}[/dim]\n\n"
+                    f"[{badge_color}]{ctype}[/{badge_color}] [dim]{quest_label}[/dim]\n\n"
                     f"[bold]问：[/bold]{card.question}",
-                    title=f"卡片 {idx}/{len(due_cards)} ({card.id})",
+                    title=f"{idx}/{len(due_cards)} · {card.id}",
                     border_style=badge_color,
                 )
             )
             card_start = time.monotonic()
-            reveal = typer.prompt("按回车显示答案（输入 q 退出）", default="", show_default=False).strip().lower()
+            reveal = typer.prompt("回车显示答案，q 退出", default="", show_default=False).strip().lower()
             if reveal == "q":
                 break
 
             console.print(Panel(f"[bold green]答：[/bold green]{card.answer}", border_style="green"))
-
             previews = preview_ratings(card)
-            preview_line = "   ".join(f"[bold]{p.rating}[/bold]: {p.label} ({p.interval_text})" for p in previews)
-            console.print(preview_line)
+            console.print("   ".join(f"[bold]{p.rating}[/bold] {p.label} {p.interval_text}" for p in previews))
 
             choice_rating: int | None = None
             while choice_rating is None:
-                raw = typer.prompt("评分 [1/2/3/4, q退出]", default="3").strip().lower()
+                raw = typer.prompt("评分 1/2/3/4，q 退出", default="3").strip().lower()
                 if raw == "q":
                     break
                 if raw in {"1", "2", "3", "4"}:
                     choice_rating = int(raw)
                 else:
                     console.print("[yellow]请输入 1、2、3、4 或 q[/yellow]")
-
             if choice_rating is None:
                 break
 
             duration_ms = int((time.monotonic() - card_start) * 1000)
-            updated, _ = db.review_card(card.id, choice_rating, duration_ms=duration_ms)
+            updated, _ = workflow.review_card(db, card.id, choice_rating, duration_ms=duration_ms)
             reviewed += 1
             delta = (parse_iso_utc(updated.due_at) - utc_now()).total_seconds()
-            console.print(f"[dim]已记录，下次复习约 {format_interval(delta)} 后。[/dim]\n")
+            console.print(f"[dim]下次复习约 {format_interval(delta)} 后。[/dim]\n")
 
         total_sec = time.monotonic() - session_start
         remaining = len(db.list_due_cards())
-        console.print(
-            f"[bold green]复习结束[/bold green]：本次复习 {reviewed} 张，用时 {total_sec:.0f} 秒，剩余到期 {remaining} 张。"
-        )
+        console.print(f"[bold green]复习完成[/bold green]：本次 {reviewed} 张，用时 {total_sec:.0f} 秒，剩余 {remaining} 张。")
 
 
-@app.command("install-herdr")
+@app.command("install-herdr", hidden=True)
 def cmd_install_herdr(
     yes: Annotated[bool, typer.Option("--yes", "-y", help="不交互确认，直接合并快捷键")] = False,
-    overwrite_keys: Annotated[bool, typer.Option("--overwrite-keys", help="遇到冲突快捷键时覆盖旧绑定")] = False,
+    overwrite_keys: Annotated[bool, typer.Option("--overwrite-keys", help="覆盖冲突快捷键")] = False,
     skip_check: Annotated[bool, typer.Option("--skip-check", help="跳过 herdr-app check")] = False,
-    target: Annotated[Optional[str], typer.Option("--target", help="自定义 Herdr 配置目录（默认自动识别当前系统）")] = None,
+    target: Annotated[Optional[str], typer.Option("--target", help="自定义 Herdr 配置目录")] = None,
 ) -> None:
-    """将 Layout 与三个 Mod 安装到 Herdr 配置目录（支持 macOS / Linux / Windows），合并快捷键前先确认。"""
-    from pathlib import Path
+    """将 Layout 与三个 Mod 安装到 Herdr 配置目录。"""
+    from rich.console import Console
+    from rich.table import Table
 
+    from augment.herdr import HerdrError, install_herdr_assets
+
+    console = Console()
     target_home = Path(target).expanduser().resolve() if target else None
     try:
-        report = install_herdr_assets(
-            target_home=target_home,
-            merge_keys=False,
-            run_checks=not skip_check,
-        )
+        report = install_herdr_assets(target_home=target_home, merge_keys=False, run_checks=not skip_check)
     except HerdrError as exc:
-        err_console.print(f"[red]安装失败:[/red] {exc}")
+        _echo_err(f"安装失败: {exc}")
         raise typer.Exit(1) from exc
 
     keys_path = report.layout_path.parent.parent / "keys.json"
@@ -456,7 +415,7 @@ def cmd_install_herdr(
 
     plan = report.key_plan
     if plan.additions or plan.conflicts:
-        table = Table(title=f"待合并的 Herdr 快捷键 ({keys_path})")
+        table = Table(title=f"待合并快捷键 ({keys_path})")
         table.add_column("Section")
         table.add_column("Key")
         table.add_column("Action")
@@ -491,7 +450,7 @@ def cmd_install_herdr(
                 console.print(f"[green]✓ herdr-app check {mod_name}[/green] ({msg})")
             else:
                 failed = True
-                err_console.print(f"[red]✗ herdr-app check {mod_name}[/red]: {msg}")
+                _echo_err(f"herdr-app check {mod_name} 失败: {msg}")
         if failed:
             raise typer.Exit(1)
 
@@ -500,10 +459,8 @@ def cmd_install_herdr(
 # Internal Coach Interface (`augment _coach ...`)
 # ======================================================================
 @coach_app.command("inspect")
-def coach_inspect(
-    quest_ref: Annotated[str, typer.Argument(help="课题 ID")],
-) -> None:
-    """只读查看课题详情、父题路径、子题结论与卡片（JSON）。"""
+def coach_inspect(quest_ref: Annotated[str, typer.Argument(help="课题 ID")]) -> None:
+    """只读查看课题上下文、参考资料、子题结论与卡片。"""
     with _open_db() as db:
         try:
             quest = db.resolve_quest(quest_ref)
@@ -516,6 +473,7 @@ def coach_inspect(
             "ancestors": [a.model_dump() for a in db.get_ancestors(quest.id)],
             "children": [c.model_dump() for c in db.get_children(quest.id)],
             "cards": [c.model_dump() for c in db.list_cards(quest_id=quest.id)],
+            "rework_cards": [c.model_dump() for c in db.list_rework_cards(quest_id=quest.id)],
             "quest_dir": str(quest_dir(quest.id, db.home)),
         }
         typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -523,13 +481,14 @@ def coach_inspect(
 
 @coach_app.command("split")
 def coach_split(
-    quest_ref: Annotated[str, typer.Argument(help="要拆解的父课题 ID")],
-    sub: Annotated[list[str], typer.Option("--sub", "-s", help="子题定义，格式: '标题::问题' 或仅 '问题'")],
+    quest_ref: Annotated[str, typer.Argument(help="父课题 ID")],
+    sub: Annotated[list[str], typer.Option("--sub", "-s", help="2–4 个子题，格式 '标题::问题' 或 '问题'")],
 ) -> None:
-    """将课题拆成多个子题，并将父课题标记为 decomposed。"""
+    """将课题拆成 2–4 个子题。"""
+    from augment import workflow
+
     with _open_db() as db:
         try:
-            parent = db.resolve_quest(quest_ref)
             parsed: list[tuple[str, str | None]] = []
             for raw in sub:
                 if "::" in raw:
@@ -538,24 +497,13 @@ def coach_split(
                 else:
                     clean = raw.strip()
                     parsed.append((clean[:48], clean))
-            updated_parent, created = db.split_quest(parent.id, parsed, sync_ui=False)
-            for child in created:
-                ensure_quest_workspace(db, child.id)
-                sync_coach_instructions(db, child)
-            sync_quest_and_parent_files(db, updated_parent.id)
-            sync_coach_instructions(db, updated_parent)
-            db.export_ui_state()
+            parent, created = workflow.split_quest(db, quest_ref, parsed)
         except (KeyError, ValueError) as exc:
             typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             raise typer.Exit(1) from exc
-
         typer.echo(
             json.dumps(
-                {
-                    "ok": True,
-                    "parent": updated_parent.model_dump(),
-                    "children": [c.model_dump() for c in created],
-                },
+                {"ok": True, "parent": parent.model_dump(), "children": [c.model_dump() for c in created]},
                 indent=2,
                 ensure_ascii=False,
             )
@@ -564,24 +512,30 @@ def coach_split(
 
 @coach_app.command("pass")
 def coach_pass(
-    quest_ref: Annotated[str, typer.Argument(help="通关的课题 ID")],
-    conclusion: Annotated[str, typer.Option("--conclusion", "-c", help="讲回去检验通过后的核心结论")] = "",
+    quest_ref: Annotated[str, typer.Argument(help="叶子课题 ID")],
+    conclusion: Annotated[str, typer.Option("--conclusion", "-c", help="讲回去核心结论")] = "",
+    mechanism: Annotated[str, typer.Option("--mechanism", help="四维：机制")] = "",
+    motivation: Annotated[str, typer.Option("--motivation", help="四维：动机")] = "",
+    assumptions: Annotated[str, typer.Option("--assumptions", help="四维：假设")] = "",
+    boundaries: Annotated[str, typer.Option("--boundaries", help="四维：边界")] = "",
 ) -> None:
-    """标记课题讲回去通关；若其所有兄弟子题均已通关，自动把父题标为 ready_to_merge。"""
+    """叶子课题讲回去通关；有子题时拒绝执行。"""
+    from augment import workflow
+
     with _open_db() as db:
         try:
-            quest = db.resolve_quest(quest_ref)
-            updated = db.pass_quest(quest.id, conclusion=conclusion, sync_ui=False)
-            sync_quest_and_parent_files(db, updated.id)
-            sync_coach_instructions(db, updated)
-            parent = db.get_quest(updated.parent_id) if updated.parent_id else None
-            if parent is not None:
-                sync_coach_instructions(db, parent)
-            db.export_ui_state()
+            updated, parent = workflow.pass_quest(
+                db,
+                quest_ref,
+                conclusion=conclusion,
+                mechanism=mechanism,
+                motivation=motivation,
+                assumptions=assumptions,
+                boundaries=boundaries,
+            )
         except (KeyError, ValueError) as exc:
             typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             raise typer.Exit(1) from exc
-
         typer.echo(
             json.dumps(
                 {
@@ -597,24 +551,18 @@ def coach_pass(
 
 @coach_app.command("merge")
 def coach_merge(
-    quest_ref: Annotated[str, typer.Argument(help="待合并的父课题 ID")],
-    synthesis: Annotated[str, typer.Option("--synthesis", "-s", help="由子题结论推出的父题结论")],
+    quest_ref: Annotated[str, typer.Argument(help="待合并父课题 ID")],
+    synthesis: Annotated[str, typer.Option("--synthesis", "-s", help="由子题推出的父题完整结论（必填）")],
 ) -> None:
-    """子题全部通关并完成二次讲回去后，将子结论合并回父题。"""
+    """子题全部通关后合并回父题。"""
+    from augment import workflow
+
     with _open_db() as db:
         try:
-            quest = db.resolve_quest(quest_ref)
-            updated = db.merge_quest(quest.id, synthesis=synthesis, sync_ui=False)
-            sync_quest_and_parent_files(db, updated.id)
-            sync_coach_instructions(db, updated)
-            parent = db.get_quest(updated.parent_id) if updated.parent_id else None
-            if parent is not None:
-                sync_coach_instructions(db, parent)
-            db.export_ui_state()
+            updated, parent = workflow.merge_quest(db, quest_ref, synthesis=synthesis)
         except (KeyError, ValueError) as exc:
             typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             raise typer.Exit(1) from exc
-
         typer.echo(
             json.dumps(
                 {
@@ -631,62 +579,56 @@ def coach_merge(
 @coach_app.command("add-card")
 def coach_add_card(
     quest_ref: Annotated[str, typer.Argument(help="所属课题 ID")],
-    card_type: Annotated[CardType, typer.Option("--type", "-t", help="idea (思想卡) 或 structure (结构卡)")],
-    question: Annotated[str, typer.Option("--question", "-q", help="正面问题（一卡一事）")],
-    answer: Annotated[str, typer.Option("--answer", "-a", help="背面答案")],
+    card_type: Annotated[CardType, typer.Option("--type", "-t", help="idea 或 structure")],
+    question: Annotated[str, typer.Option("--question", "-q", help="问题（严格 1 个问号）")],
+    answer: Annotated[str, typer.Option("--answer", "-a", help="答案（不超过 120 字）")],
 ) -> None:
-    """为课题提炼一张思想卡或结构卡，自动纳入 FSRS 调度。"""
+    """提炼思想卡或结构卡，带质量门禁校验。"""
+    from augment import workflow
+
     with _open_db() as db:
         try:
-            quest = db.resolve_quest(quest_ref)
-            card = db.create_card(
-                quest_id=quest.id,
+            card, quest = workflow.add_card(
+                db,
+                quest_ref,
                 card_type=card_type,
                 question=question,
                 answer=answer,
-                sync_ui=False,
             )
-            refreshed_quest = db.get_quest(quest.id)
-            assert refreshed_quest is not None
-            sync_quest_and_parent_files(db, refreshed_quest.id)
-            sync_coach_instructions(db, refreshed_quest)
-            db.export_ui_state()
         except (KeyError, ValueError) as exc:
             typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             raise typer.Exit(1) from exc
-
         typer.echo(
             json.dumps(
-                {
-                    "ok": True,
-                    "card": card.model_dump(),
-                    "quest": refreshed_quest.model_dump(),
-                },
+                {"ok": True, "card": card.model_dump(), "quest": quest.model_dump()},
                 indent=2,
                 ensure_ascii=False,
             )
         )
 
 
-@coach_app.command("status")
-def coach_status(
-    quest_ref: Annotated[str, typer.Argument(help="课题 ID")],
-    status: Annotated[QuestStatus, typer.Option("--status", "-s", help="目标状态")],
-    conclusion: Annotated[Optional[str], typer.Option("--conclusion", "-c", help="可选更新结论")] = None,
-) -> None:
-    """显式更新课题状态。"""
+@coach_app.command("park")
+def coach_park(quest_ref: Annotated[str, typer.Argument(help="课题 ID")]) -> None:
+    """搁置课题。"""
+    from augment import workflow
+
     with _open_db() as db:
         try:
-            quest = db.resolve_quest(quest_ref)
-            updated = db.update_quest(
-                quest.id,
-                status=status,
-                conclusion=conclusion,
-                sync_ui=False,
-            )
-            sync_quest_and_parent_files(db, updated.id)
-            sync_coach_instructions(db, updated)
-            db.export_ui_state()
+            updated = workflow.park_quest(db, quest_ref)
+        except (KeyError, ValueError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        typer.echo(json.dumps({"ok": True, "quest": updated.model_dump()}, indent=2, ensure_ascii=False))
+
+
+@coach_app.command("resume")
+def coach_resume(quest_ref: Annotated[str, typer.Argument(help="课题 ID")]) -> None:
+    """恢复已搁置或需回炉的课题。"""
+    from augment import workflow
+
+    with _open_db() as db:
+        try:
+            updated = workflow.resume_quest(db, quest_ref)
         except (KeyError, ValueError) as exc:
             typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             raise typer.Exit(1) from exc
@@ -694,21 +636,21 @@ def coach_status(
 
 
 # ======================================================================
-# Internal Mod JSON API (`augment _api ...`)
+# Internal API (`augment _api ...`)
 # ======================================================================
 @api_app.command("state")
 def api_state() -> None:
-    """返回完整 UI 状态快照（供 augment-map / augment-add Mod 使用）。"""
+    """输出 ui_state.json 快照并同步落盘（仅供调试或首次初始化）。"""
     with _open_db() as db:
-        state = db.build_ui_state()
-        typer.echo(state.model_dump_json())
+        db.export_ui_state()
+        typer.echo(db.build_ui_state().model_dump_json())
 
 
 @api_app.command("due")
-def api_due(
-    limit: Annotated[int, typer.Option("--limit", help="返回数量上限")] = 50,
-) -> None:
-    """返回到期卡片列表及各评分下次复习时间预览（供 augment-review Mod 使用）。"""
+def api_due(limit: Annotated[int, typer.Option("--limit", help="返回数量上限")] = 50) -> None:
+    """返回到期卡片列表与 FSRS 间隔预览。"""
+    from augment.fsrs import preview_ratings
+
     with _open_db() as db:
         due = db.list_due_cards(limit=limit)
         items = []
@@ -725,6 +667,7 @@ def api_due(
                     "answer": card.answer,
                     "reps": card.reps,
                     "lapses": card.lapses,
+                    "consecutive_again": card.consecutive_again,
                     "due_at": card.due_at,
                     "previews": [
                         {
@@ -752,13 +695,16 @@ def api_due(
 @api_app.command("rate")
 def api_rate(
     card_id: Annotated[str, typer.Argument(help="卡片 ID")],
-    rating: Annotated[int, typer.Argument(help="评分 1..4")],
+    rating: Annotated[int, typer.Argument(help="评分 1 到 4")],
     duration_ms: Annotated[Optional[int], typer.Option("--duration-ms", help="耗时毫秒")] = None,
 ) -> None:
-    """提交单张卡片 FSRS 评分并返回剩余到期数量（供 augment-review Mod 使用）。"""
+    """提交卡片 FSRS 评分。"""
+    from augment import workflow
+    from augment.fsrs import format_interval
+
     with _open_db() as db:
         try:
-            updated, log = db.review_card(card_id, rating, duration_ms=duration_ms)
+            updated, log = workflow.review_card(db, card_id, rating, duration_ms=duration_ms)
         except (KeyError, ValueError) as exc:
             typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             raise typer.Exit(1) from exc
@@ -768,7 +714,10 @@ def api_rate(
                 {
                     "ok": True,
                     "card_id": updated.id,
+                    "quest_id": updated.quest_id,
                     "rating": log.rating,
+                    "consecutive_again": updated.consecutive_again,
+                    "needs_rework": updated.consecutive_again >= 2,
                     "next_due": updated.due_at,
                     "next_interval": format_interval(delta),
                     "remaining_due": len(db.list_due_cards()),

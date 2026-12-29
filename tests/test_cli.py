@@ -1,4 +1,4 @@
-"""CLI integration tests using Typer CliRunner and isolated AUGMENT_HOME."""
+"""CLI integration tests covering the 4 visible commands and strict internal Coach constraints."""
 
 from __future__ import annotations
 
@@ -12,34 +12,50 @@ from augment.cli import app
 runner = CliRunner()
 
 
+def test_cli_visible_commands_strictly_four() -> None:
+    res = runner.invoke(app, ["--help"])
+    assert res.exit_code == 0, res.output
+    for expected in ("add", "study", "review"):
+        assert expected in res.output
+    assert "install-herdr" not in res.output
+    assert "_coach" not in res.output
+    assert "_api" not in res.output
+
+
+def test_cli_coach_status_removed() -> None:
+    res = runner.invoke(app, ["_coach", "status", "root", "--status", "done"])
+    assert res.exit_code != 0
+
+
 def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AUGMENT_HOME", str(tmp_path))
 
-    # 1. Default status command seeds DB
+    # 1. Default status command seeds DB with all todo
     res = runner.invoke(app, ["--json"])
     assert res.exit_code == 0, res.output
     state = json.loads(res.output)
-    assert state["stats"]["total_quests"] >= 30
+    assert state["stats"]["total_quests"] == 33
+    assert state["stats"]["todo_quests"] == 33
 
-    # 2. Add a real quest
+    # 2. Add a real quest -> readable slug ID
     res = runner.invoke(
         app,
-        ["add", "RRF 常数 k 增大为什么会弱化头部排名优势？", "--parent", "memory-rag", "--json"],
+        ["add", "RRF 常数 k 增大为什么会弱化头部排名优势？", "--parent", "memory-rag", "--title", "RRF Smoothing k", "--json"],
     )
     assert res.exit_code == 0, res.output
     added = json.loads(res.output)
     qid = added["id"]
+    assert qid == "rrf-smoothing-k"
     assert added["parent_id"] == "memory-rag"
 
-    # 3. Study (--no-herdr) marks in_progress and writes AGENTS.md
+    # 3. Study (--no-herdr) -> active & AGENTS.md + notes.md
     res = runner.invoke(app, ["study", qid, "--no-herdr", "--json"])
     assert res.exit_code == 0, res.output
-    studied = json.loads(res.output)
-    assert studied["status"] == "in_progress"
+    assert json.loads(res.output)["status"] == "active"
     assert (tmp_path / "quests" / qid / "AGENTS.md").exists()
     assert (tmp_path / "quests" / qid / "notes.md").exists()
 
-    # 4. Coach internal commands: split -> pass -> pass -> merge -> add-card
+    # 4. Coach split into 2 subquests
     res = runner.invoke(
         app,
         [
@@ -47,27 +63,44 @@ def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
             "split",
             qid,
             "--sub",
-            "倒数权重曲线::1/(k+r) 在 r=1 和 r=10 处的比值如何随 k 变化？",
+            "Weight Curve::1/(k+r) 在 r=1 和 r=10 处的比值如何随 k 变化？",
             "--sub",
-            "跨路噪声鲁棒性::为什么平滑头部比值能降低单路检索误召回的影响？",
+            "Cross-Retriever Robustness::为什么平滑头部比值能降低单路检索误召回的影响？",
         ],
     )
     assert res.exit_code == 0, res.output
     split_data = json.loads(res.output)
+    assert split_data["parent"]["status"] == "split"
     sub1, sub2 = split_data["children"][0]["id"], split_data["children"][1]["id"]
 
-    assert runner.invoke(app, ["_coach", "pass", sub1, "--conclusion", "k 越大，(k+10)/(k+1) 越接近 1。"]).exit_code == 0
-    res_p2 = runner.invoke(app, ["_coach", "pass", sub2, "--conclusion", "头部权重压平后，多路共同出现的文档更容易胜出。"])
-    assert res_p2.exit_code == 0
-    assert json.loads(res_p2.output)["parent"]["status"] == "ready_to_merge"
+    # Attempting to pass parent with children must fail
+    bad_pass = runner.invoke(app, ["_coach", "pass", qid, "--conclusion", "bypass"])
+    assert bad_pass.exit_code != 0
 
+    # Study and pass both children -> parent automatically becomes ready
+    assert runner.invoke(app, ["study", sub1, "--no-herdr", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["_coach", "pass", sub1, "--conclusion", "k 越大头部比值越接近 1。"]).exit_code == 0
+    assert runner.invoke(app, ["study", sub2, "--no-herdr", "--json"]).exit_code == 0
+    res_p2 = runner.invoke(app, ["_coach", "pass", sub2, "--conclusion", "压平头部后多路共识更容易胜出。"])
+    assert res_p2.exit_code == 0
+    assert json.loads(res_p2.output)["parent"]["status"] == "ready"
+
+    # Merge parent with synthesis
     res_merge = runner.invoke(
         app,
         ["_coach", "merge", qid, "--synthesis", "k 控制头部陡峭度：k 增大压平高排名差距，更偏好跨路共识而非单路置顶。"],
     )
     assert res_merge.exit_code == 0
-    assert json.loads(res_merge.output)["quest"]["status"] == "passed"
+    assert json.loads(res_merge.output)["quest"]["status"] == "done"
 
+    # Card quality gate rejects invalid cards
+    bad_card = runner.invoke(
+        app,
+        ["_coach", "add-card", qid, "--type", "idea", "--question", "无问号卡片", "--answer", "短答"],
+    )
+    assert bad_card.exit_code != 0
+
+    # Valid card succeeds
     res_card = runner.invoke(
         app,
         [
@@ -83,19 +116,19 @@ def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
         ],
     )
     assert res_card.exit_code == 0
-    card_data = json.loads(res_card.output)
-    cid = card_data["card"]["id"]
-    assert card_data["quest"]["status"] == "mastered"
+    cid = json.loads(res_card.output)["card"]["id"]
 
-    # 5. Internal Mod APIs: due & rate
-    res_due = runner.invoke(app, ["_api", "due"])
-    assert res_due.exit_code == 0
-    due_data = json.loads(res_due.output)
+    # Park & resume work on another quest
+    assert runner.invoke(app, ["_coach", "park", "bm25-saturation"]).exit_code == 0
+    res_resume = runner.invoke(app, ["_coach", "resume", "bm25-saturation"])
+    assert res_resume.exit_code == 0
+    assert json.loads(res_resume.output)["quest"]["status"] == "active"
+
+    # Review API
+    due_data = json.loads(runner.invoke(app, ["_api", "due"]).output)
     assert due_data["due_count"] == 1
     assert due_data["cards"][0]["id"] == cid
 
-    res_rate = runner.invoke(app, ["_api", "rate", cid, "3", "--duration-ms", "1500"])
-    assert res_rate.exit_code == 0
-    rate_data = json.loads(res_rate.output)
+    rate_data = json.loads(runner.invoke(app, ["_api", "rate", cid, "3", "--duration-ms", "1500"]).output)
     assert rate_data["ok"] is True
     assert rate_data["remaining_due"] == 0

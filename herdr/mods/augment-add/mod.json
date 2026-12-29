@@ -1,6 +1,7 @@
 {
+  "version": "0.3.0",
   "place": "none",
-  "title": "Augment: 添加课题",
+  "title": "添加课题",
   "overlay": {
     "kind": "dialog",
     "width": 560,

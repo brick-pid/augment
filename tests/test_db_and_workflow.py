@@ -1,111 +1,232 @@
-"""Tests for AugmentDB, quest tree workflow (split -> pass -> ready_to_merge -> merge -> distill), and ui_state.json."""
+"""Comprehensive tests for state machine, slug IDs, seed strictness, card quality, rework, and timers."""
 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from augment import workflow
+from augment.coach import build_opening_prompt, render_coach_instructions
 from augment.db import AugmentDB
-from augment.models import CardType, QuestKind, QuestStatus
+from augment.models import CardType, QuestKind, QuestStatus, validate_transition
 from augment.paths import ui_state_path
 from augment.workspace import ensure_quest_workspace, ensure_seeded
 
 
-def test_seed_and_tree_structure(tmp_path: Path) -> None:
-    with AugmentDB(home=tmp_path) as db:
+def test_pytest_isolation_guard_rejects_unset_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AUGMENT_HOME", raising=False)
+    with pytest.raises(RuntimeError, match="AUGMENT_HOME"):
+        AugmentDB()
+
+
+def test_seed_strictness_and_all_todo_with_refs(tmp_path: Path) -> None:
+    # Missing seed file must raise, never silently return 0
+    with AugmentDB(home=tmp_path / "missing") as db:
+        with pytest.raises(FileNotFoundError):
+            ensure_seeded(db, seed_path=tmp_path / "does-not-exist.json")
+
+    # Malformed seed JSON must raise
+    bad_seed = tmp_path / "bad.json"
+    bad_seed.write_text("{not valid json", encoding="utf-8")
+    with AugmentDB(home=tmp_path / "bad") as db:
+        with pytest.raises(ValueError, match="JSON"):
+            ensure_seeded(db, seed_path=bad_seed)
+
+    # Valid built-in seed loads 33 quests, all status == todo, every quest has refs
+    with AugmentDB(home=tmp_path / "ok") as db:
         count = ensure_seeded(db)
-        assert count >= 30
-        # Calling again is a no-op
+        assert count == 33
         assert ensure_seeded(db) == 0
 
-        root = db.get_quest("root")
-        assert root is not None
-        assert root.kind == QuestKind.GOAL
-        assert root.title == "Agent 与 Harness 的算法思想"
+        quests = db.list_quests()
+        assert all(q.status == QuestStatus.TODO for q in quests)
+        assert all(len(q.refs) >= 1 for q in quests)
+        assert len(db.list_cards()) == 0
 
-        domains = db.get_children("root")
-        assert len(domains) == 7
-        assert all(d.kind == QuestKind.DOMAIN for d in domains)
-
-        # ui_state.json was exported atomically
-        snap_path = ui_state_path(tmp_path)
-        assert snap_path.exists()
-        snap = json.loads(snap_path.read_text(encoding="utf-8"))
-        assert snap["stats"]["total_quests"] == count
-        assert snap["coach_agent"] == "agy"
+        snap = json.loads(ui_state_path(tmp_path / "ok").read_text(encoding="utf-8"))
+        assert snap["stats"]["total_quests"] == 33
+        assert snap["stats"]["todo_quests"] == 33
+        assert snap["stats"]["total_cards"] == 0
+        assert snap["today_recommended_quest_id"] == "react-vs-cot"
 
 
-def test_full_learning_workflow(tmp_path: Path) -> None:
+def test_slug_id_generation(tmp_path: Path) -> None:
+    with AugmentDB(home=tmp_path) as db:
+        q1 = workflow.add_quest(db, question="为什么 RRF Fusion 在混合检索中有效？", title="RRF Fusion")
+        q2 = workflow.add_quest(db, question="RRF Fusion 失效边界？", title="RRF Fusion")
+        q3 = workflow.add_quest(db, question="为什么上下文压缩会丢信息？", title="上下文压缩损失")
+        assert q1.id == "rrf-fusion"
+        assert q2.id == "rrf-fusion-2"
+        assert q3.id == "compress-context" or "context" in q3.id or "compress" in q3.id
+        assert not q1.id.startswith("q1")
+
+
+def test_state_transition_table_legal_and_illegal() -> None:
+    # Legal transitions
+    assert validate_transition(QuestStatus.TODO, QuestStatus.ACTIVE) == QuestStatus.ACTIVE
+    assert validate_transition(QuestStatus.ACTIVE, QuestStatus.DONE) == QuestStatus.DONE
+    assert validate_transition(QuestStatus.ACTIVE, QuestStatus.SPLIT) == QuestStatus.SPLIT
+    assert validate_transition(QuestStatus.SPLIT, QuestStatus.READY, allow_system_ready=True) == QuestStatus.READY
+    assert validate_transition(QuestStatus.READY, QuestStatus.DONE) == QuestStatus.DONE
+    assert validate_transition(QuestStatus.ACTIVE, QuestStatus.PARKED) == QuestStatus.PARKED
+    assert validate_transition(QuestStatus.PARKED, QuestStatus.ACTIVE) == QuestStatus.ACTIVE
+
+    # Illegal transitions
+    with pytest.raises(ValueError, match="ready"):
+        validate_transition(QuestStatus.SPLIT, QuestStatus.READY, allow_system_ready=False)
+    with pytest.raises(ValueError, match="不允许"):
+        validate_transition(QuestStatus.TODO, QuestStatus.DONE)
+    with pytest.raises(ValueError, match="不允许"):
+        validate_transition(QuestStatus.SPLIT, QuestStatus.DONE)
+    with pytest.raises(ValueError, match="不允许"):
+        validate_transition(QuestStatus.DONE, QuestStatus.PARKED)
+    with pytest.raises(ValueError, match="不允许"):
+        validate_transition(QuestStatus.PARKED, QuestStatus.DONE)
+
+
+def test_workflow_constraints_split_pass_merge_park_resume(tmp_path: Path) -> None:
     with AugmentDB(home=tmp_path) as db:
         ensure_seeded(db)
-
-        # 1. Add a real question under test-time-compute
-        parent = db.create_quest(
-            title="Self-consistency 的多数投票机制",
-            question="Self-consistency 的多数投票为什么能提升准确率？",
-            parent_id="test-time-compute",
+        parent = workflow.add_quest(
+            db,
+            question="Self-consistency 为什么在偏差下失效？",
+            title="SC Bias Analysis",
+            parent_ref="test-time-compute",
         )
-        assert parent.id == "q1"
-        assert parent.status == QuestStatus.TODO
+        assert parent.id == "sc-bias-analysis"
 
-        # 2. Split into 2 subquests
-        updated_parent, children = db.split_quest(
+        # Cannot pass a todo quest directly (must study -> active first)
+        with pytest.raises(ValueError, match="不允许"):
+            workflow.pass_quest(db, parent.id, conclusion="skip")
+
+        # Start study -> active
+        workflow.prepare_study(db, parent.id)
+        assert db.get_quest(parent.id).status == QuestStatus.ACTIVE  # type: ignore[union-attr]
+
+        # Split enforces 2..4 subquests
+        with pytest.raises(ValueError, match="2 到 4"):
+            workflow.split_quest(db, parent.id, [("Only one", "Single subquest")])
+        with pytest.raises(ValueError, match="2 到 4"):
+            workflow.split_quest(db, parent.id, [(f"S{i}", f"Q{i}") for i in range(5)])
+
+        updated_parent, children = workflow.split_quest(
+            db,
             parent.id,
             [
-                ("独立误差下的收敛", "单次正确率 p>0.5 时为什么多数投票随 N 增大趋近 1？"),
-                ("相关性与系统偏差", "当错误集中到同一错误答案时会发生什么？"),
+                ("Independent Voting", "独立误差下为什么收敛？"),
+                ("Correlated Bias", "系统偏差下为什么锁定错答？"),
             ],
         )
-        assert updated_parent.status == QuestStatus.DECOMPOSED
-        assert len(children) == 2
+        assert updated_parent.status == QuestStatus.SPLIT
         c1, c2 = children
 
-        # Cannot pass parent while children are incomplete
-        with pytest.raises(ValueError, match="未通关的子题"):
-            db.pass_quest(parent.id, conclusion=" premature ")
+        # Parent with children CANNOT be passed directly
+        with pytest.raises(ValueError, match="禁止直接 pass"):
+            workflow.pass_quest(db, parent.id, conclusion="bypass")
 
-        # 3. Pass first child -> parent still decomposed
-        db.pass_quest(c1.id, conclusion="Hoeffding 集中不等式。")
-        assert db.get_quest(parent.id).status == QuestStatus.DECOMPOSED  # type: ignore[union-attr]
+        # Solve child 1 with 4 teach-back dimensions
+        workflow.prepare_study(db, c1.id)
+        passed1, p_after_1 = workflow.pass_quest(
+            db,
+            c1.id,
+            mechanism="多数投票取众数",
+            motivation="利用独立路径抵消随机错误",
+            assumptions="p > 0.5 且推理路径独立",
+            boundaries="错误集中时失效",
+        )
+        assert passed1.status == QuestStatus.DONE
+        assert "机制" in passed1.conclusion and "边界" in passed1.conclusion
+        assert p_after_1 is not None and p_after_1.status == QuestStatus.SPLIT
 
-        # 4. Pass second child -> parent automatically becomes ready_to_merge
-        db.pass_quest(c2.id, conclusion="偏差导致错误集中时投票会锁定误答。")
-        refreshed_parent = db.get_quest(parent.id)
-        assert refreshed_parent is not None
-        assert refreshed_parent.status == QuestStatus.READY_TO_MERGE
+        # Solve child 2 -> parent automatically becomes READY
+        workflow.prepare_study(db, c2.id)
+        _, p_after_2 = workflow.pass_quest(db, c2.id, conclusion="系统偏差让错误答案成为众数。")
+        assert p_after_2 is not None and p_after_2.status == QuestStatus.READY
 
-        # 5. Merge back into parent
-        merged = db.merge_quest(parent.id, synthesis="众数正确且错误分散才有效。")
-        assert merged.status == QuestStatus.PASSED
-        assert merged.conclusion == "众数正确且错误分散才有效。"
+        # Daily recommendation prioritizes READY quest
+        assert db.recommend_quest_id() == parent.id
 
-        # 6. Distill idea + structure cards -> parent promoted to mastered
-        idea_card = db.create_card(
-            quest_id=parent.id,
+        # Opening prompt for READY parent immediately demands merge derivation
+        opening = build_opening_prompt(db, p_after_2)
+        assert "合并检验" in opening and "推出父题" in opening
+
+        # Merge rejects empty synthesis
+        with pytest.raises(ValueError, match="synthesis"):
+            workflow.merge_quest(db, parent.id, synthesis="   ")
+
+        # Valid merge transitions READY -> DONE
+        merged, _ = workflow.merge_quest(db, parent.id, synthesis="独立分散决定收敛速度，众数正确决定收敛目标。")
+        assert merged.status == QuestStatus.DONE
+
+        # Park & resume on another leaf quest
+        leaf = db.get_quest("bm25-saturation")
+        assert leaf is not None
+        workflow.prepare_study(db, leaf.id)
+        parked = workflow.park_quest(db, leaf.id)
+        assert parked.status == QuestStatus.PARKED
+        resumed = workflow.resume_quest(db, leaf.id)
+        assert resumed.status == QuestStatus.ACTIVE
+
+
+def test_card_quality_gate_rework_and_study_duration(tmp_path: Path) -> None:
+    t0 = datetime(2026, 12, 30, 10, 0, 0, tzinfo=timezone.utc)
+    with AugmentDB(home=tmp_path) as db:
+        ensure_seeded(db)
+        q = workflow.prepare_study(db, "info-bottleneck", now=t0)
+
+        # Reject 0 question marks
+        with pytest.raises(ValueError, match="1 个问号"):
+            workflow.add_card(db, q.id, card_type=CardType.IDEA, question="描述 IB 的 β 参数", answer="压缩变弱")
+        # Reject 2 question marks
+        with pytest.raises(ValueError, match="1 个问号"):
+            workflow.add_card(db, q.id, card_type=CardType.IDEA, question="β 增大怎么样？减小又怎么样？", answer="压缩变弱")
+        # Reject >120 char answer
+        with pytest.raises(ValueError, match="120"):
+            workflow.add_card(db, q.id, card_type=CardType.IDEA, question="β 增大时 T 偏向什么？", answer="字" * 121)
+
+        # Valid card succeeds and does NOT introduce a 'mastered' status
+        card, refreshed_q = workflow.add_card(
+            db,
+            q.id,
             card_type=CardType.IDEA,
-            question="Self-consistency 失效的关键条件是什么？",
-            answer="错误不分散，系统性偏差使某错误答案成为众数。",
+            question="IB 目标 min I(X;T) - β I(T;Y) 中，β 增大时 T 更偏向什么？",
+            answer="保留更多关于 Y 的信息，压缩变弱。",
         )
-        struct_card = db.create_card(
-            quest_id=parent.id,
-            card_type=CardType.STRUCTURE,
-            question="分析多数投票收益可拆为哪两块？",
-            answer="独立集中速度 + 错误分布相关性。",
-        )
-        assert idea_card.id == "c1"
-        assert struct_card.id == "c2"
-        assert db.get_quest(parent.id).status == QuestStatus.MASTERED  # type: ignore[union-attr]
+        assert refreshed_q.status == QuestStatus.ACTIVE
 
-        # 7. Workspace files reflect quest metadata without overwriting notes.md
-        qdir = ensure_quest_workspace(db, parent.id)
-        notes = qdir / "notes.md"
-        notes.write_text("# My custom notes\n", encoding="utf-8")
-        ensure_quest_workspace(db, parent.id)
-        assert notes.read_text(encoding="utf-8") == "# My custom notes\n"
-        quest_md = (qdir / "quest.md").read_text(encoding="utf-8")
-        assert "众数正确且错误分散才有效" in quest_md
-        assert "思想卡" in quest_md
-        assert "结构卡" in quest_md
-        assert (qdir / "lab").is_dir()
+        # Two consecutive Again ratings trigger needs_rework
+        c_after_1, _ = workflow.review_card(db, card.id, 1, now=t0)
+        assert c_after_1.consecutive_again == 1
+        assert db.build_ui_state(now=t0).stats.rework_quests == 0
+
+        c_after_2, _ = workflow.review_card(db, card.id, 1, now=t0 + timedelta(minutes=2))
+        assert c_after_2.consecutive_again == 2
+        state = db.build_ui_state(now=t0 + timedelta(minutes=2))
+        ib_node = next(n for n in state.quests if n.id == "info-bottleneck")
+        assert ib_node.needs_rework is True
+        assert card.id in ib_node.rework_card_ids
+
+        # Coach opening prompt prioritizes rework card
+        rework_prompt = build_opening_prompt(db, db.get_quest("info-bottleneck"))  # type: ignore[arg-type]
+        assert "回炉" in rework_prompt and card.id in rework_prompt
+
+        # Rating Good resets rework flag
+        c_after_3, _ = workflow.review_card(db, card.id, 3, now=t0 + timedelta(minutes=5))
+        assert c_after_3.consecutive_again == 0
+
+        # Study duration >= 30 min triggers split nudge in Coach instructions & opening prompt
+        workflow.prepare_study(db, "bm25-saturation", now=t0 + timedelta(minutes=35))
+        ib_flushed = db.get_quest("info-bottleneck")
+        assert ib_flushed is not None
+        assert ib_flushed.study_seconds >= 35 * 60
+        instructions = render_coach_instructions(db, ib_flushed)
+        assert "30 分钟" in instructions
+        opening_30 = build_opening_prompt(db, ib_flushed)
+        assert "30 分钟" in opening_30 and "拆" in opening_30
+
+        # Workspace quest.md includes refs
+        qdir = ensure_quest_workspace(db, "info-bottleneck")
+        assert "Tishby" in (qdir / "quest.md").read_text(encoding="utf-8")

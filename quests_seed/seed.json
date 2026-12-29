@@ -1,69 +1,96 @@
 {
-  "version": 1,
+  "version": 2,
   "quests": [
     {
       "id": "root",
       "parent_id": null,
       "kind": "goal",
-      "status": "decomposed",
+      "status": "todo",
       "title": "Agent 与 Harness 的算法思想",
-      "question": "现代 LLM Agent 与 Harness 为什么演化出循环规划、上下文工程、记忆检索、多 Agent 协作、测试时计算与评测校准这一整套结构？它们各自背后的核心算法与理论权衡是什么？"
+      "question": "为什么现代 LLM Agent 与 Harness 会演化出循环规划、上下文工程、记忆检索、多 Agent 协作、测试时计算与评测校准这套机制？去掉其中任意一环时系统会在什么场景下失效？",
+      "refs": [
+        { "title": "Anthropic: Building Effective Agents", "url": "https://www.anthropic.com/engineering/building-effective-agents" },
+        { "title": "Lilian Weng: LLM Powered Autonomous Agents", "url": "https://lilianweng.github.io/posts/2023-06-23-agent/" }
+      ]
     },
     {
       "id": "agent-loop",
       "parent_id": "root",
       "kind": "domain",
-      "status": "decomposed",
+      "status": "todo",
       "title": "Agent 循环与规划",
-      "question": "ReAct、Reflexion、Tree of Thoughts、LATS 等循环与搜索框架分别解决单步生成的什么瓶颈，它们在计算预算与反馈利用上如何权衡？"
+      "question": "为什么单步生成在长程任务中容易崩坏？ReAct、Reflexion、Tree of Thoughts 与 LATS 分别用什么反馈与搜索机制弥补，又在什么预算条件下失效？",
+      "refs": [
+        { "title": "Anthropic: Building Effective Agents", "url": "https://www.anthropic.com/engineering/building-effective-agents" }
+      ]
     },
     {
       "id": "react-vs-cot",
       "parent_id": "agent-loop",
       "kind": "quest",
       "status": "todo",
-      "title": "ReAct：推理与行动的交替耦合",
-      "question": "ReAct 为什么把推理（Thought）与行动（Action/Observation）交替耦合，而不是先一次性完整规划再执行？"
+      "title": "ReAct：推理与行动交替耦合",
+      "question": "为什么 ReAct 要把推理（Thought）与行动（Action/Observation）交替耦合，而不是先一次性规划完整步骤再执行？在什么环境条件下它反而会陷入重复死循环？",
+      "refs": [
+        { "title": "Yao et al. (2022) ReAct: Synergizing Reasoning and Acting in Language Models", "url": "https://arxiv.org/abs/2210.03629" }
+      ]
     },
     {
       "id": "reflexion-credit",
       "parent_id": "agent-loop",
       "kind": "quest",
       "status": "todo",
-      "title": "Reflexion：语言级反思与试错改进",
-      "question": "Reflexion 把失败轨迹总结成自然语言反思写入短期记忆，为什么能在不更新权重的情况下跨轮提升表现？它的失效边界在哪里？"
+      "title": "Reflexion：语言级反思与试错",
+      "question": "为什么把失败轨迹总结成自然语言反思写入短期记忆能在不改权重的情况下跨轮提升？当环境反馈稀疏或存在误导信号时，Reflexion 为什么会失效？",
+      "refs": [
+        { "title": "Shinn et al. (2023) Reflexion: Language Agents with Verbal Reinforcement Learning", "url": "https://arxiv.org/abs/2303.11366" }
+      ]
     },
     {
       "id": "tot-vs-lats",
       "parent_id": "agent-loop",
       "kind": "quest",
       "status": "todo",
-      "title": "Tree of Thoughts 与 LATS 的搜索机制",
-      "question": "Tree of Thoughts 与 LATS 在状态展开、回溯与价值估计上分别做了什么升级，为什么 LATS 要把环境反馈引入树搜索？"
+      "title": "Tree of Thoughts 与 LATS 搜索",
+      "question": "为什么 Tree of Thoughts 需要显式分支与回溯，而 LATS 又把环境反馈引入树搜索？当自评估器（Value Function）不准时，这两类搜索为什么会失效？",
+      "refs": [
+        { "title": "Yao et al. (2023) Tree of Thoughts", "url": "https://arxiv.org/abs/2305.10601" },
+        { "title": "Zhou et al. (2023) Language Agent Tree Search (LATS)", "url": "https://arxiv.org/abs/2310.04406" }
+      ]
     },
     {
       "id": "context-eng",
       "parent_id": "root",
       "kind": "domain",
-      "status": "decomposed",
+      "status": "todo",
       "title": "上下文工程",
-      "question": "在有限且存在注意力衰减的上下文窗口下，压缩摘要、渐进式披露与子 Agent 隔离如何共同控制信息信噪比？"
+      "question": "为什么把所有信息直接堆进长上下文窗口仍会导致推理退化？压缩摘要、渐进式披露与子 Agent 隔离各自在什么条件下有效或失效？",
+      "refs": [
+        { "title": "Anthropic: Effective Context Engineering for AI Agents", "url": "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents" },
+        { "title": "Liu et al. (2023) Lost in the Middle", "url": "https://arxiv.org/abs/2307.03172" }
+      ]
     },
     {
       "id": "context-compression",
       "parent_id": "context-eng",
       "kind": "quest",
       "status": "todo",
-      "title": "上下文压缩与摘要的信息权衡",
-      "question": "长轨迹中的上下文压缩与摘要本质上在做怎样的有损压缩？哪些信息一旦摘要就会不可逆地破坏后续推理？"
+      "title": "上下文压缩与摘要权衡",
+      "question": "为什么长轨迹中的上下文摘要必然是有损压缩？哪些关键状态信息一旦被摘要化就会不可逆地导致后续推理失效？",
+      "refs": [
+        { "title": "Anthropic: Effective Context Engineering for AI Agents", "url": "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents" }
+      ]
     },
     {
       "id": "progressive-disclosure",
       "parent_id": "context-eng",
       "kind": "quest",
       "status": "todo",
-      "title": "渐进式披露（Progressive Disclosure）",
-      "question": "为什么按需分层暴露工具说明、技能和文档，往往比一开始把全部规范塞进 System Prompt 效果更好？"
+      "title": "渐进式披露",
+      "question": "为什么按需分层暴露工具说明、技能和文档通常比一次性灌入完整规范更稳健？索引设计不良时，渐进式披露会在哪一步失效？",
+      "refs": [
+        { "title": "Anthropic: Equipping Agents for the Real World with Agent Skills", "url": "https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills" }
+      ]
     },
     {
       "id": "subagent-isolation",
@@ -71,63 +98,88 @@
       "kind": "quest",
       "status": "todo",
       "title": "子 Agent 上下文隔离",
-      "question": "把探索或子任务交给独立上下文的子 Agent，在什么条件下能提升主循环质量？跨边界压缩回传又会引入什么损失？"
+      "question": "为什么把探索或子任务隔离到独立上下文的子 Agent 能提升主循环信噪比？当子任务与主任务强耦合时，隔离为什么反而导致上下文断层失效？",
+      "refs": [
+        { "title": "Anthropic: Multi-Agent Research System", "url": "https://www.anthropic.com/engineering/multi-agent-research-system" }
+      ]
     },
     {
       "id": "memory-rag",
       "parent_id": "root",
       "kind": "domain",
-      "status": "decomposed",
+      "status": "todo",
       "title": "记忆与检索",
-      "question": "记忆写入与整合、BM25、HNSW、RRF、多跳检索如何构成 Agent 的外部记忆系统？"
+      "question": "为什么外部记忆与检索系统不能只靠单一向量搜索？写入整合、BM25、HNSW、RRF 与多跳检索各自补足什么失效模式？",
+      "refs": [
+        { "title": "Lewis et al. (2020) Retrieval-Augmented Generation", "url": "https://arxiv.org/abs/2005.11401" }
+      ]
     },
     {
       "id": "agent-memory-arch",
       "parent_id": "memory-rag",
       "kind": "quest",
       "status": "todo",
-      "title": "Agent 长期记忆的写入、组织、读取与维护",
-      "question": "Agent 的长期记忆可以拆成哪几块？为什么说读取场景决定了写入与组织方式？"
+      "title": "Agent 长期记忆架构",
+      "question": "为什么 Agent 的长期记忆需要拆成写入、组织、读取与维护四块？为什么说脱离读取场景设计的写入机制必然在规模增长后失效？",
+      "refs": [
+        { "title": "Park et al. (2023) Generative Agents: Interactive Simulacra of Human Behavior", "url": "https://arxiv.org/abs/2304.03442" },
+        { "title": "Packer et al. (2023) MemGPT: Towards LLMs as Operating Systems", "url": "https://arxiv.org/abs/2310.08560" }
+      ]
     },
     {
       "id": "bm25-saturation",
       "parent_id": "memory-rag",
       "kind": "quest",
       "status": "todo",
-      "title": "BM25 的词频饱和与长度归一化",
-      "question": "BM25 为什么引入词频饱和参数 k1 和文档长度归一化 b？相比朴素 TF-IDF 它修复了什么数学缺陷？"
+      "title": "BM25 词频饱和与长度归一化",
+      "question": "为什么 BM25 要引入词频饱和参数 k1 和长度归一化 b？相比朴素 TF-IDF 避免了什么失效，在语义改写查询下又为什么会失效？",
+      "refs": [
+        { "title": "Robertson & Zaragoza (2009) The Probabilistic Relevance Framework: BM25 and Beyond", "url": "https://www.staff.city.ac.uk/~sbrp622/papers/foundations_bm25_review.pdf" }
+      ]
     },
     {
       "id": "hnsw-navigable",
       "parent_id": "memory-rag",
       "kind": "quest",
       "status": "todo",
-      "title": "HNSW 的分层导航小世界图",
-      "question": "HNSW 为什么采用按指数衰减概率分层的图结构，它如何借此在高维向量空间实现近似 O(log N) 检索？"
+      "title": "HNSW 分层导航小世界图",
+      "question": "为什么 HNSW 按指数衰减概率分层建图就能在高维空间实现近似对数级检索？在频繁删除或强过滤条件下，HNSW 为什么会出现召回退化？",
+      "refs": [
+        { "title": "Malkov & Yashunin (2018) Efficient and Robust Approximate Nearest Neighbor Search Using HNSW Graphs", "url": "https://arxiv.org/abs/1603.09320" }
+      ]
     },
     {
       "id": "rrf-fusion",
       "parent_id": "memory-rag",
       "kind": "quest",
       "status": "todo",
-      "title": "RRF（Reciprocal Rank Fusion）",
-      "question": "混合检索中 RRF 为什么丢弃原始打分只用排名倒数 1/(k + rank) 融合？平滑常数 k 增大或减小会改变什么？"
+      "title": "RRF 排名倒数融合",
+      "question": "为什么混合检索中 RRF 丢弃原始分数只用 1/(k + rank) 融合？当一路检索器整体质量远低于另一路时，无权重 RRF 为什么会失效？",
+      "refs": [
+        { "title": "Cormack et al. (2009) Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods", "url": "https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf" }
+      ]
     },
     {
       "id": "multihop-rag",
       "parent_id": "memory-rag",
       "kind": "quest",
       "status": "todo",
-      "title": "多跳检索（Multi-hop Retrieval）",
-      "question": "多跳检索为什么不能靠单次向量相似度解决？查询改写与桥接实体定位的误差为什么会随跳数级联放大？"
+      "title": "多跳检索",
+      "question": "为什么需要桥接实体的多跳问题不能靠单次向量相似度解决？误差为什么会随跳数级联放大，何时多跳反而比少跳更差？",
+      "refs": [
+        { "title": "Trivedi et al. (2022) Interleaving Retrieval with Chain-of-Thought Reasoning for Knowledge-Intensive Multi-Step Questions", "url": "https://arxiv.org/abs/2212.10509" }
+      ]
     },
     {
       "id": "tools-multiagent",
       "parent_id": "root",
       "kind": "domain",
-      "status": "decomposed",
+      "status": "todo",
       "title": "工具与多 Agent 协作",
-      "question": "工具路由、错误恢复、Orchestrator-Worker 与辩论投票如何协调复杂任务的分工、鲁棒性与通信开销？"
+      "question": "为什么工具规模扩大与多 Agent 协作后，系统吞吐和可靠性往往不升反降？路由、容错、编排与投票各自的边界在哪里？",
+      "refs": [
+        { "title": "Anthropic: Multi-Agent Research System", "url": "https://www.anthropic.com/engineering/multi-agent-research-system" }
+      ]
     },
     {
       "id": "tool-routing",
@@ -135,7 +187,10 @@
       "kind": "quest",
       "status": "todo",
       "title": "工具路由与大规模工具选择",
-      "question": "当可用工具从几个增长到几十上百个时，单步工具选择为什么会显著退化？分层路由与延迟加载如何缓解？"
+      "question": "为什么工具数量从几个涨到几十个时，单步工具选择与参数填充准确率会明显下降？分层路由在工具边界模糊时为什么也会失效？",
+      "refs": [
+        { "title": "Anthropic: Writing Effective Tools for Agents", "url": "https://www.anthropic.com/engineering/writing-tools-for-agents" }
+      ]
     },
     {
       "id": "tool-error-recovery",
@@ -143,63 +198,90 @@
       "kind": "quest",
       "status": "todo",
       "title": "工具错误恢复机制",
-      "question": "面对工具调用失败、超时或部分副作用，Agent 什么时候该重试、什么时候该回滚、什么时候该重规划？"
+      "question": "面对工具失败或部分副作用，为什么不能一律重试？在非幂等操作下，盲目重试或回滚会在什么条件下破坏环境一致性？",
+      "refs": [
+        { "title": "Anthropic: Building Effective Agents", "url": "https://www.anthropic.com/engineering/building-effective-agents" }
+      ]
     },
     {
       "id": "orchestrator-worker",
       "parent_id": "tools-multiagent",
       "kind": "quest",
       "status": "todo",
-      "title": "Orchestrator-Worker 协作范式",
-      "question": "相比去中心化自由群聊式多 Agent，Orchestrator-Worker 为什么更容易控制收敛与成本？它的瓶颈又在哪里？"
+      "title": "Orchestrator-Worker 协作",
+      "question": "为什么 Orchestrator-Worker 比自由群聊式多 Agent 更容易收敛且成本可控？当任务难以静态分解或协调者成为信息瓶颈时为什么会失效？",
+      "refs": [
+        { "title": "Anthropic: Multi-Agent Research System", "url": "https://www.anthropic.com/engineering/multi-agent-research-system" }
+      ]
     },
     {
       "id": "debate-vs-voting",
       "parent_id": "tools-multiagent",
       "kind": "quest",
       "status": "todo",
-      "title": "多 Agent 辩论与投票的误差结构",
-      "question": "多 Agent 辩论与独立投票分别在什么条件下能纠错？为什么辩论有时反而会因为从众偏差放大错误？"
+      "title": "多 Agent 辩论与独立投票",
+      "question": "为什么多 Agent 辩论有时能纠错，有时却因从众偏差把正确意见洗成错误？它和独立多数投票各自在什么误差结构下失效？",
+      "refs": [
+        { "title": "Du et al. (2023) Improving Factuality and Reasoning in Language Models through Multiagent Debate", "url": "https://arxiv.org/abs/2305.14325" },
+        { "title": "Smit et al. (2024) Should We Be Going MAD? A Look at Multi-Agent Debate Strategies", "url": "https://arxiv.org/abs/2311.17371" }
+      ]
     },
     {
       "id": "test-time-compute",
       "parent_id": "root",
       "kind": "domain",
-      "status": "decomposed",
+      "status": "todo",
       "title": "测试时计算与验证",
-      "question": "Self-consistency、Best-of-N 与 Verifier 如何把推理期算力转化为准确率提升，它们的收益上限受什么约束？"
+      "question": "为什么把算力从训练期挪到推理期能换来准确率跃升？Self-consistency、Best-of-N 与 Verifier 各自的收益上限受什么假设制约？",
+      "refs": [
+        { "title": "Snell et al. (2024) Scaling LLM Test-Time Compute Optimally", "url": "https://arxiv.org/abs/2408.03314" }
+      ]
     },
     {
       "id": "self-consistency",
       "parent_id": "test-time-compute",
       "kind": "quest",
       "status": "todo",
-      "title": "Self-consistency 的多数投票机制",
-      "question": "Self-consistency 的多数投票为什么能提升准确率？在什么假设被破坏时，采样越多反而越稳定地答错？"
+      "title": "Self-consistency 多数投票",
+      "question": "为什么 Self-consistency 的多数投票能提升准确率？在什么假设被破坏时，采样越多反而越稳定地答错？",
+      "refs": [
+        { "title": "Wang et al. (2022) Self-Consistency Improves Chain of Thought Reasoning in Language Models", "url": "https://arxiv.org/abs/2203.11171" }
+      ]
     },
     {
       "id": "best-of-n-verifier",
       "parent_id": "test-time-compute",
       "kind": "quest",
       "status": "todo",
-      "title": "Best-of-N 与 Verifier 的生成-验证不对称",
-      "question": "Best-of-N 搭配 Verifier 为什么常常强于直接贪心解码？Verifier 存在打分噪声时，N 无限增大会发生什么？"
+      "title": "Best-of-N 与 Verifier",
+      "question": "为什么 Best-of-N 搭配 Verifier 常强于贪心解码？当 Verifier 存在打分噪声或可被投机利用时，增大 N 为什么反而降低真实质量？",
+      "refs": [
+        { "title": "Cobbe et al. (2021) Training Verifiers to Solve Math Word Problems", "url": "https://arxiv.org/abs/2110.14168" },
+        { "title": "Gao et al. (2022) Scaling Laws for Reward Model Overoptimization", "url": "https://arxiv.org/abs/2210.10760" }
+      ]
     },
     {
       "id": "eval-pref",
       "parent_id": "root",
       "kind": "domain",
-      "status": "decomposed",
+      "status": "todo",
       "title": "评测与偏好",
-      "question": "LLM-as-Judge 校准、Bradley–Terry 与轨迹评测如何把模糊的主观质量转化为可靠的优化信号？"
+      "question": "为什么缺乏可靠评测的 Agent 迭代会退化为盲改？LLM-as-Judge 校准、Bradley–Terry 与轨迹评测各自会遭遇什么测量失真？",
+      "refs": [
+        { "title": "Zheng et al. (2023) Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena", "url": "https://arxiv.org/abs/2306.05685" }
+      ]
     },
     {
       "id": "llm-judge-calibration",
       "parent_id": "eval-pref",
       "kind": "quest",
       "status": "todo",
-      "title": "LLM-as-Judge 的偏差与统计校准",
-      "question": "LLM-as-Judge 常见的系统性偏差（位置、长度、风格、自我偏好）如何影响胜率估计？如何用人工锚点做无偏校准？"
+      "title": "LLM-as-Judge 偏差与校准",
+      "question": "为什么 LLM-as-Judge 会出现位置、长度和自我偏好偏差？什么时候简单的交换顺序平均仍然无法消除系统误差？",
+      "refs": [
+        { "title": "Zheng et al. (2023) Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena", "url": "https://arxiv.org/abs/2306.05685" },
+        { "title": "Angelopoulos et al. (2023) Prediction-Powered Inference", "url": "https://arxiv.org/abs/2301.09633" }
+      ]
     },
     {
       "id": "bradley-terry",
@@ -207,7 +289,11 @@
       "kind": "quest",
       "status": "todo",
       "title": "Bradley–Terry 偏好建模",
-      "question": "Bradley–Terry 模型如何把局部成对比较映射到全局标量分数？当真实偏好存在环状不可传递性时会怎样？"
+      "question": "为什么 Bradley–Terry 模型能把成对比较压缩成一维全局强度分？当真实偏好存在环状不可传递性或样本图不连通时，它为什么失效？",
+      "refs": [
+        { "title": "Bradley & Terry (1952) Rank Analysis of Incomplete Block Designs", "url": "https://www.jstor.org/stable/2334029" },
+        { "title": "Chiang et al. (2024) Chatbot Arena: An Open Platform for Evaluating LLMs", "url": "https://arxiv.org/abs/2403.04132" }
+      ]
     },
     {
       "id": "trajectory-eval",
@@ -215,23 +301,32 @@
       "kind": "quest",
       "status": "todo",
       "title": "Agent 轨迹评测",
-      "question": "为什么对多步 Agent 只看最终结果不够？引入中间步骤评测时，如何防止过度约束合理的新解法？"
+      "question": "为什么多步 Agent 只评最终结果会掩盖过程风险？如果把中间轨迹规则写得过死，又为什么会因 Goodhart 效应误杀合理新解法？",
+      "refs": [
+        { "title": "Anthropic: Demystifying Evals for AI Agents", "url": "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents" }
+      ]
     },
     {
       "id": "theory",
       "parent_id": "root",
       "kind": "domain",
-      "status": "decomposed",
+      "status": "todo",
       "title": "理论基础",
-      "question": "信息论、信息瓶颈、贝叶斯推断、Bandit、搜索算法与博弈论如何为 Agent 与 Harness 提供统一的分析语言？"
+      "question": "为什么信息论、贝叶斯推断、Bandit、搜索算法与博弈论能为看似零散的 Agent 技巧提供统一的分析框架？直接套用经典假设时会在哪失效？",
+      "refs": [
+        { "title": "Cover & Thomas: Elements of Information Theory", "url": "https://www.wiley.com/en-us/Elements+of+Information+Theory%2C+2nd+Edition-p-9780471241959" }
+      ]
     },
     {
       "id": "info-bottleneck",
       "parent_id": "theory",
       "kind": "quest",
       "status": "todo",
-      "title": "信息论与信息瓶颈（Information Bottleneck）",
-      "question": "在 IB 目标 min I(X;T) - β I(T;Y) 中，β 如何刻画压缩与相关性的权衡？它如何解释上下文摘要与表示提取？"
+      "title": "信息论与信息瓶颈",
+      "question": "为什么信息瓶颈目标 min I(X;T) - β I(T;Y) 能刻画压缩与预测的帕累托前沿？当 β 过小或过大时，表示 T 分别会出现什么退化失效？",
+      "refs": [
+        { "title": "Tishby et al. (2000) The Information Bottleneck Method", "url": "https://arxiv.org/abs/physics/0004057" }
+      ]
     },
     {
       "id": "bayesian-updating",
@@ -239,15 +334,21 @@
       "kind": "quest",
       "status": "todo",
       "title": "贝叶斯推断与信念更新",
-      "question": "贝叶斯更新如何定量描述“先验 + 新观测 -> 后验”？它怎样帮助理解多轮交互中信息的边际价值？"
+      "question": "为什么贝叶斯更新能定量衡量多轮交互中新观测的信息增益？当似然模型误设或先验把真值赋零概率时，为什么再多证据也无法修正？",
+      "refs": [
+        { "title": "MacKay: Information Theory, Inference, and Learning Algorithms", "url": "https://www.inference.org.uk/itprnn/book.html" }
+      ]
     },
     {
       "id": "bandit-explore-exploit",
       "parent_id": "theory",
       "kind": "quest",
       "status": "todo",
-      "title": "Bandit 与探索—利用权衡",
-      "question": "UCB 与 Thompson Sampling 分别如何解决探索—利用困境？这种思想如何迁移到 Agent 的工具/策略尝试？"
+      "title": "Bandit 与探索利用权衡",
+      "question": "为什么 UCB 与 Thompson Sampling 能在探索与利用之间取得对数级遗憾？在非平稳环境或动作空间连续组合时，经典 Bandit 为什么失效？",
+      "refs": [
+        { "title": "Lattimore & Szepesvári: Bandit Algorithms", "url": "https://tor-lattimore.com/downloads/book/book.pdf" }
+      ]
     },
     {
       "id": "search-mcts-astar",
@@ -255,15 +356,21 @@
       "kind": "quest",
       "status": "todo",
       "title": "搜索算法：A* 与 MCTS",
-      "question": "A* 的可采纳启发式与 MCTS 的 UCT 平衡分别依赖什么假设？为什么大模型推理搜索更常采用 MCTS 变体？"
+      "question": "为什么 A* 需要可采纳启发式而大模型推理更常改用 MCTS 变体？当 Rollout 或价值网络存在系统偏差时，UCT 搜索为什么会陷入次优分支？",
+      "refs": [
+        { "title": "Browne et al. (2012) A Survey of Monte Carlo Tree Search Methods", "url": "https://ieeexplore.ieee.org/document/6145622" }
+      ]
     },
     {
       "id": "game-theory-basics",
       "parent_id": "theory",
       "kind": "quest",
       "status": "todo",
-      "title": "博弈论入门与多 Agent 激励",
-      "question": "纳什均衡、囚徒困境与机制设计的基本思想如何帮助分析多 Agent 协作中的搭便车与信息隐瞒？"
+      "title": "博弈论与多 Agent 激励",
+      "question": "为什么多个各自理性的 Agent 合作时仍会出现搭便车或信息隐瞒的纳什均衡？在什么条件下机制设计也无法同时满足激励相容与效率最优？",
+      "refs": [
+        { "title": "Nisan et al.: Algorithmic Game Theory", "url": "https://www.cambridge.org/core/books/algorithmic-game-theory/00547169F6948470007C19A2F8B41F97" }
+      ]
     }
   ]
 }

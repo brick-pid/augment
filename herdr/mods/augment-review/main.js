@@ -1,9 +1,11 @@
-// Augment FSRS review dialog: fetches due cards via `augment _api due`, reveals answer,
-// and submits ratings (1..4) via `augment _api rate`.
+// Augment FSRS review dialog (v0.3.0):
+// - Keyboard first: Space/Enter reveals answer, 1-4 rates, Esc closes
+// - Clickable quest breadcrumb jumps straight to that quest in the Single Dojo
+// - Semantic theme() colors only
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { exec, props, closeOverlay, theme, checking } from "herdr";
+import { exec, props, closeOverlay, theme, checking, notify } from "herdr";
 
 const RATING_TONES = {
   1: "blocked",
@@ -26,10 +28,10 @@ export default class AugmentReview extends View {
     this.revealed = false;
     this.loading = false;
     this.submitting = false;
+    this.jumping = false;
     this.reviewedCount = 0;
     this.reviewsToday = 0;
     this.error = null;
-    this.startedAt = Date.now();
     this.cardStartedAt = Date.now();
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
@@ -37,7 +39,7 @@ export default class AugmentReview extends View {
     if (checking()) return;
 
     this.handle.focus();
-    cx.timer.after(200, () => this.handle.focus());
+    cx.timer.after(120, () => this.handle.focus());
     this.loadDue(cx);
   }
 
@@ -85,6 +87,30 @@ export default class AugmentReview extends View {
     cx.notify();
   }
 
+  jumpToQuest(questId, cx) {
+    if (!questId || this.jumping) return;
+    this.jumping = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.dismiss();
+        const res = await exec("augment", ["study", questId, "--json"]);
+        if (res.code !== 0) {
+          let msg = (res.stderr || res.stdout || "跳转课题失败").trim();
+          try {
+            const p = JSON.parse(res.stdout);
+            if (p?.error) msg = p.error;
+          } catch {}
+          notify({ title: "跳转课题失败", body: msg, level: "error" });
+        }
+      } catch (err) {
+        notify({ title: "跳转课题失败", body: String(err?.message ?? err), level: "error" });
+      } finally {
+        this.jumping = false;
+      }
+    });
+  }
+
   rate(rating, cx) {
     const card = this.currentCard();
     if (!card || !this.revealed || this.submitting) return;
@@ -106,6 +132,13 @@ export default class AugmentReview extends View {
           this.error = (res.stderr || res.stdout || "提交评分失败").trim();
         } else {
           const data = JSON.parse(res.stdout);
+          if (data?.needs_rework) {
+            notify({
+              title: "已标记需回炉",
+              body: `卡片 ${card.id} 连续重来，下次学习该课题将优先复盘`,
+              level: "warning",
+            });
+          }
           this.reviewedCount += 1;
           this.reviewsToday = data.reviews_today ?? this.reviewsToday + 1;
           this.index += 1;
@@ -114,10 +147,7 @@ export default class AugmentReview extends View {
           this.error = null;
         }
       } catch (err) {
-        const msg = String(err?.message ?? err);
-        this.error = /not found|enoent|cannot start|program not found/i.test(msg)
-          ? "未找到 augment 命令，请先安装：uv tool install git+https://github.com/brick-pid/augment"
-          : msg;
+        this.error = String(err?.message ?? err);
       } finally {
         this.submitting = false;
         cx.notify();
@@ -126,19 +156,20 @@ export default class AugmentReview extends View {
   }
 
   onKey(e, cx) {
-    if (e.key === "escape") {
+    const key = String(e.key ?? "").toLowerCase();
+    if (key === "escape") {
       this.dismiss();
       cx.stop_propagation();
       return;
     }
     if (!this.currentCard()) return;
-    if (!this.revealed && (e.key === " " || e.key === "space" || e.key === "enter")) {
+    if (!this.revealed && (key === " " || key === "space" || key === "enter")) {
       this.reveal(cx);
       cx.stop_propagation();
       return;
     }
-    if (this.revealed && ["1", "2", "3", "4"].includes(e.key)) {
-      this.rate(Number(e.key), cx);
+    if (this.revealed && ["1", "2", "3", "4"].includes(key)) {
+      this.rate(Number(key), cx);
       cx.stop_propagation();
     }
   }
@@ -157,13 +188,13 @@ export default class AugmentReview extends View {
       const doneMsg =
         this.reviewedCount > 0
           ? `本次已复习 ${this.reviewedCount} 张，今日累计 ${this.reviewsToday} 次。`
-          : "当前没有到期卡片，保持得好！";
+          : "当前没有到期卡片，可以继续推进课题。";
       return v_flex()
         .flex_1()
         .items_center()
         .justify_center()
         .gap(10)
-        .child(div().text_size(18).font_semibold().text_color(t.done).child("✓ 到期卡片已清空"))
+        .child(div().text_size(17).font_semibold().text_color(t.done).child("✓ 到期卡片已清空"))
         .child(div().text_size(13).text_color(t.muted).child(doneMsg))
         .child(
           h_flex()
@@ -180,19 +211,18 @@ export default class AugmentReview extends View {
             .cursor_pointer()
             .hover((s) => s.opacity(0.88))
             .on_click(() => this.dismiss())
-            .child("完成")
+            .child("回到课题")
         );
     }
 
     const isIdea = card.card_type === "idea";
     const badgeColor = isIdea ? t.accent : t.working;
-    const badgeLabel = isIdea ? "思想卡 · 结论与直觉" : "结构卡 · 拆法与合法";
+    const badgeLabel = isIdea ? "思想卡" : "结构卡";
 
     return v_flex()
       .flex_1()
       .min_h(0)
       .gap(12)
-      // Card meta
       .child(
         h_flex()
           .flex_none()
@@ -203,23 +233,48 @@ export default class AugmentReview extends View {
               .px(8)
               .py(3)
               .rounded(5)
-              .bg(badgeColor + "24")
+              .bg(t.surface)
+              .border_1()
+              .border_color(badgeColor)
               .text_size(11)
               .font_semibold()
               .text_color(badgeColor)
               .child(badgeLabel)
           )
+          .when((card.consecutive_again ?? 0) >= 2, (el) =>
+            el.child(
+              div()
+                .px(7)
+                .py(2)
+                .rounded(5)
+                .bg(t.blocked)
+                .text_size(10.5)
+                .font_semibold()
+                .text_color(t.background)
+                .child("需回炉")
+            )
+          )
           .child(
-            div()
+            h_flex()
+              .id("ar-jump-quest")
               .flex_1()
-              .truncate()
-              .text_size(11.5)
-              .text_color(t.dim)
-              .child(`${card.quest_title} (${card.quest_id})`)
+              .min_w(0)
+              .px(6)
+              .py(2)
+              .rounded(5)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .on_click((_e, cx) => this.jumpToQuest(card.quest_id, cx))
+              .child(
+                div()
+                  .truncate()
+                  .text_size(11.5)
+                  .text_color(t.accent)
+                  .child(`前往课题：${card.quest_title}`)
+              )
           )
           .child(div().text_size(11).text_color(t.dim).child(card.id))
       )
-      // Scrollable Q&A area
       .child(
         v_flex()
           .id("ar-qa-scroll")
@@ -228,7 +283,6 @@ export default class AugmentReview extends View {
           .overflow_y_scrollbar()
           .track_scroll(this.scroll)
           .gap(12)
-          // Question box
           .child(
             v_flex()
               .w_full()
@@ -241,7 +295,6 @@ export default class AugmentReview extends View {
               .child(div().text_size(11).font_semibold().text_color(t.dim).child("问"))
               .child(div().text_size(14.5).font_medium().text_color(t.foreground).child(card.question))
           )
-          // Answer box (when revealed)
           .when(this.revealed, (el) =>
             el.child(
               v_flex()
@@ -250,14 +303,13 @@ export default class AugmentReview extends View {
                 .gap(6)
                 .rounded(10)
                 .border_1()
-                .border_color(t.done + "66")
-                .bg(t.done + "14")
+                .border_color(t.done)
+                .bg(t.surface)
                 .child(div().text_size(11).font_semibold().text_color(t.done).child("答"))
                 .child(div().text_size(14).text_color(t.foreground).child(card.answer))
             )
           )
       )
-      // Action footer
       .child(
         !this.revealed
           ? h_flex()
@@ -278,7 +330,7 @@ export default class AugmentReview extends View {
                   .cursor_pointer()
                   .hover((s) => s.opacity(0.88))
                   .on_click((_e, cx) => this.reveal(cx))
-                  .child("显示答案  (Space / Enter)")
+                  .child("显示答案")
               )
           : h_flex()
               .flex_none()
@@ -296,13 +348,13 @@ export default class AugmentReview extends View {
                     .items_center()
                     .rounded(8)
                     .border_1()
-                    .border_color(tone + "66")
-                    .bg(tone + "1a")
+                    .border_color(tone)
+                    .bg(t.surface)
                     .when(this.submitting, (el) => el.opacity(0.5))
                     .when(!this.submitting, (el) =>
                       el
                         .cursor_pointer()
-                        .hover((s) => s.bg(tone + "30").border_color(tone))
+                        .hover((s) => s.bg(t.raised))
                         .on_click((_e, cx) => this.rate(p.rating, cx))
                     )
                     .child(
@@ -332,13 +384,12 @@ export default class AugmentReview extends View {
       .gap(12)
       .bg(t.popover)
       .text_color(t.foreground)
-      // Header
       .child(
         h_flex()
           .flex_none()
           .items_center()
           .gap(10)
-          .child(div().flex_1().text_size(15).font_semibold().child("FSRS 间隔复习"))
+          .child(div().flex_1().text_size(15).font_semibold().child("间隔复习"))
           .child(
             div()
               .px(8)
@@ -365,14 +416,29 @@ export default class AugmentReview extends View {
       )
       .when(Boolean(this.error), (el) =>
         el.child(
-          div()
+          h_flex()
             .flex_none()
             .p(8)
+            .gap(8)
+            .items_center()
             .rounded(6)
-            .bg(t.blocked + "22")
-            .text_size(11.5)
-            .text_color(t.blocked)
-            .child(this.error)
+            .border_1()
+            .border_color(t.blocked)
+            .bg(t.surface)
+            .child(div().flex_1().text_size(11.5).text_color(t.blocked).child(this.error))
+            .child(
+              div()
+                .id("ar-retry")
+                .px(8)
+                .py(2)
+                .rounded(4)
+                .bg(t.raised)
+                .text_size(11)
+                .text_color(t.foreground)
+                .cursor_pointer()
+                .on_click((_e, cx) => this.loadDue(cx))
+                .child("重试")
+            )
         )
       )
       .child(this.renderBody(t));
