@@ -1,0 +1,19 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# macOS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# Runtime / local scratch
+*.db
+*.db-wal
+*.db-shm
+*.log

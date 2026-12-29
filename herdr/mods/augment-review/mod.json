@@ -1,0 +1,20 @@
+{
+  "place": "none",
+  "title": "Augment: 复习到期卡片",
+  "overlay": {
+    "kind": "dialog",
+    "width": 640,
+    "height": 460
+  },
+  "palette": [
+    {
+      "title": "Augment: 复习到期卡片",
+      "command": "mod.open",
+      "args": {
+        "name": "augment-review"
+      },
+      "group": "Augment",
+      "words": "augment review fsrs flashcard 复习 卡片 间隔"
+    }
+  ]
+}

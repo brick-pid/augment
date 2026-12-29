@@ -1,0 +1,269 @@
+{
+  "version": 1,
+  "quests": [
+    {
+      "id": "root",
+      "parent_id": null,
+      "kind": "goal",
+      "status": "decomposed",
+      "title": "Agent 与 Harness 的算法思想",
+      "question": "现代 LLM Agent 与 Harness 为什么演化出循环规划、上下文工程、记忆检索、多 Agent 协作、测试时计算与评测校准这一整套结构？它们各自背后的核心算法与理论权衡是什么？"
+    },
+    {
+      "id": "agent-loop",
+      "parent_id": "root",
+      "kind": "domain",
+      "status": "decomposed",
+      "title": "Agent 循环与规划",
+      "question": "ReAct、Reflexion、Tree of Thoughts、LATS 等循环与搜索框架分别解决单步生成的什么瓶颈，它们在计算预算与反馈利用上如何权衡？"
+    },
+    {
+      "id": "react-vs-cot",
+      "parent_id": "agent-loop",
+      "kind": "quest",
+      "status": "todo",
+      "title": "ReAct：推理与行动的交替耦合",
+      "question": "ReAct 为什么把推理（Thought）与行动（Action/Observation）交替耦合，而不是先一次性完整规划再执行？"
+    },
+    {
+      "id": "reflexion-credit",
+      "parent_id": "agent-loop",
+      "kind": "quest",
+      "status": "todo",
+      "title": "Reflexion：语言级反思与试错改进",
+      "question": "Reflexion 把失败轨迹总结成自然语言反思写入短期记忆，为什么能在不更新权重的情况下跨轮提升表现？它的失效边界在哪里？"
+    },
+    {
+      "id": "tot-vs-lats",
+      "parent_id": "agent-loop",
+      "kind": "quest",
+      "status": "todo",
+      "title": "Tree of Thoughts 与 LATS 的搜索机制",
+      "question": "Tree of Thoughts 与 LATS 在状态展开、回溯与价值估计上分别做了什么升级，为什么 LATS 要把环境反馈引入树搜索？"
+    },
+    {
+      "id": "context-eng",
+      "parent_id": "root",
+      "kind": "domain",
+      "status": "decomposed",
+      "title": "上下文工程",
+      "question": "在有限且存在注意力衰减的上下文窗口下，压缩摘要、渐进式披露与子 Agent 隔离如何共同控制信息信噪比？"
+    },
+    {
+      "id": "context-compression",
+      "parent_id": "context-eng",
+      "kind": "quest",
+      "status": "todo",
+      "title": "上下文压缩与摘要的信息权衡",
+      "question": "长轨迹中的上下文压缩与摘要本质上在做怎样的有损压缩？哪些信息一旦摘要就会不可逆地破坏后续推理？"
+    },
+    {
+      "id": "progressive-disclosure",
+      "parent_id": "context-eng",
+      "kind": "quest",
+      "status": "todo",
+      "title": "渐进式披露（Progressive Disclosure）",
+      "question": "为什么按需分层暴露工具说明、技能和文档，往往比一开始把全部规范塞进 System Prompt 效果更好？"
+    },
+    {
+      "id": "subagent-isolation",
+      "parent_id": "context-eng",
+      "kind": "quest",
+      "status": "todo",
+      "title": "子 Agent 上下文隔离",
+      "question": "把探索或子任务交给独立上下文的子 Agent，在什么条件下能提升主循环质量？跨边界压缩回传又会引入什么损失？"
+    },
+    {
+      "id": "memory-rag",
+      "parent_id": "root",
+      "kind": "domain",
+      "status": "decomposed",
+      "title": "记忆与检索",
+      "question": "记忆写入与整合、BM25、HNSW、RRF、多跳检索如何构成 Agent 的外部记忆系统？"
+    },
+    {
+      "id": "agent-memory-arch",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "status": "todo",
+      "title": "Agent 长期记忆的写入、组织、读取与维护",
+      "question": "Agent 的长期记忆可以拆成哪几块？为什么说读取场景决定了写入与组织方式？"
+    },
+    {
+      "id": "bm25-saturation",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "status": "todo",
+      "title": "BM25 的词频饱和与长度归一化",
+      "question": "BM25 为什么引入词频饱和参数 k1 和文档长度归一化 b？相比朴素 TF-IDF 它修复了什么数学缺陷？"
+    },
+    {
+      "id": "hnsw-navigable",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "status": "todo",
+      "title": "HNSW 的分层导航小世界图",
+      "question": "HNSW 为什么采用按指数衰减概率分层的图结构，它如何借此在高维向量空间实现近似 O(log N) 检索？"
+    },
+    {
+      "id": "rrf-fusion",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "status": "todo",
+      "title": "RRF（Reciprocal Rank Fusion）",
+      "question": "混合检索中 RRF 为什么丢弃原始打分只用排名倒数 1/(k + rank) 融合？平滑常数 k 增大或减小会改变什么？"
+    },
+    {
+      "id": "multihop-rag",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "status": "todo",
+      "title": "多跳检索（Multi-hop Retrieval）",
+      "question": "多跳检索为什么不能靠单次向量相似度解决？查询改写与桥接实体定位的误差为什么会随跳数级联放大？"
+    },
+    {
+      "id": "tools-multiagent",
+      "parent_id": "root",
+      "kind": "domain",
+      "status": "decomposed",
+      "title": "工具与多 Agent 协作",
+      "question": "工具路由、错误恢复、Orchestrator-Worker 与辩论投票如何协调复杂任务的分工、鲁棒性与通信开销？"
+    },
+    {
+      "id": "tool-routing",
+      "parent_id": "tools-multiagent",
+      "kind": "quest",
+      "status": "todo",
+      "title": "工具路由与大规模工具选择",
+      "question": "当可用工具从几个增长到几十上百个时，单步工具选择为什么会显著退化？分层路由与延迟加载如何缓解？"
+    },
+    {
+      "id": "tool-error-recovery",
+      "parent_id": "tools-multiagent",
+      "kind": "quest",
+      "status": "todo",
+      "title": "工具错误恢复机制",
+      "question": "面对工具调用失败、超时或部分副作用，Agent 什么时候该重试、什么时候该回滚、什么时候该重规划？"
+    },
+    {
+      "id": "orchestrator-worker",
+      "parent_id": "tools-multiagent",
+      "kind": "quest",
+      "status": "todo",
+      "title": "Orchestrator-Worker 协作范式",
+      "question": "相比去中心化自由群聊式多 Agent，Orchestrator-Worker 为什么更容易控制收敛与成本？它的瓶颈又在哪里？"
+    },
+    {
+      "id": "debate-vs-voting",
+      "parent_id": "tools-multiagent",
+      "kind": "quest",
+      "status": "todo",
+      "title": "多 Agent 辩论与投票的误差结构",
+      "question": "多 Agent 辩论与独立投票分别在什么条件下能纠错？为什么辩论有时反而会因为从众偏差放大错误？"
+    },
+    {
+      "id": "test-time-compute",
+      "parent_id": "root",
+      "kind": "domain",
+      "status": "decomposed",
+      "title": "测试时计算与验证",
+      "question": "Self-consistency、Best-of-N 与 Verifier 如何把推理期算力转化为准确率提升，它们的收益上限受什么约束？"
+    },
+    {
+      "id": "self-consistency",
+      "parent_id": "test-time-compute",
+      "kind": "quest",
+      "status": "todo",
+      "title": "Self-consistency 的多数投票机制",
+      "question": "Self-consistency 的多数投票为什么能提升准确率？在什么假设被破坏时，采样越多反而越稳定地答错？"
+    },
+    {
+      "id": "best-of-n-verifier",
+      "parent_id": "test-time-compute",
+      "kind": "quest",
+      "status": "todo",
+      "title": "Best-of-N 与 Verifier 的生成-验证不对称",
+      "question": "Best-of-N 搭配 Verifier 为什么常常强于直接贪心解码？Verifier 存在打分噪声时，N 无限增大会发生什么？"
+    },
+    {
+      "id": "eval-pref",
+      "parent_id": "root",
+      "kind": "domain",
+      "status": "decomposed",
+      "title": "评测与偏好",
+      "question": "LLM-as-Judge 校准、Bradley–Terry 与轨迹评测如何把模糊的主观质量转化为可靠的优化信号？"
+    },
+    {
+      "id": "llm-judge-calibration",
+      "parent_id": "eval-pref",
+      "kind": "quest",
+      "status": "todo",
+      "title": "LLM-as-Judge 的偏差与统计校准",
+      "question": "LLM-as-Judge 常见的系统性偏差（位置、长度、风格、自我偏好）如何影响胜率估计？如何用人工锚点做无偏校准？"
+    },
+    {
+      "id": "bradley-terry",
+      "parent_id": "eval-pref",
+      "kind": "quest",
+      "status": "todo",
+      "title": "Bradley–Terry 偏好建模",
+      "question": "Bradley–Terry 模型如何把局部成对比较映射到全局标量分数？当真实偏好存在环状不可传递性时会怎样？"
+    },
+    {
+      "id": "trajectory-eval",
+      "parent_id": "eval-pref",
+      "kind": "quest",
+      "status": "todo",
+      "title": "Agent 轨迹评测",
+      "question": "为什么对多步 Agent 只看最终结果不够？引入中间步骤评测时，如何防止过度约束合理的新解法？"
+    },
+    {
+      "id": "theory",
+      "parent_id": "root",
+      "kind": "domain",
+      "status": "decomposed",
+      "title": "理论基础",
+      "question": "信息论、信息瓶颈、贝叶斯推断、Bandit、搜索算法与博弈论如何为 Agent 与 Harness 提供统一的分析语言？"
+    },
+    {
+      "id": "info-bottleneck",
+      "parent_id": "theory",
+      "kind": "quest",
+      "status": "todo",
+      "title": "信息论与信息瓶颈（Information Bottleneck）",
+      "question": "在 IB 目标 min I(X;T) - β I(T;Y) 中，β 如何刻画压缩与相关性的权衡？它如何解释上下文摘要与表示提取？"
+    },
+    {
+      "id": "bayesian-updating",
+      "parent_id": "theory",
+      "kind": "quest",
+      "status": "todo",
+      "title": "贝叶斯推断与信念更新",
+      "question": "贝叶斯更新如何定量描述“先验 + 新观测 -> 后验”？它怎样帮助理解多轮交互中信息的边际价值？"
+    },
+    {
+      "id": "bandit-explore-exploit",
+      "parent_id": "theory",
+      "kind": "quest",
+      "status": "todo",
+      "title": "Bandit 与探索—利用权衡",
+      "question": "UCB 与 Thompson Sampling 分别如何解决探索—利用困境？这种思想如何迁移到 Agent 的工具/策略尝试？"
+    },
+    {
+      "id": "search-mcts-astar",
+      "parent_id": "theory",
+      "kind": "quest",
+      "status": "todo",
+      "title": "搜索算法：A* 与 MCTS",
+      "question": "A* 的可采纳启发式与 MCTS 的 UCT 平衡分别依赖什么假设？为什么大模型推理搜索更常采用 MCTS 变体？"
+    },
+    {
+      "id": "game-theory-basics",
+      "parent_id": "theory",
+      "kind": "quest",
+      "status": "todo",
+      "title": "博弈论入门与多 Agent 激励",
+      "question": "纳什均衡、囚徒困境与机制设计的基本思想如何帮助分析多 Agent 协作中的搭便车与信息隐瞒？"
+    }
+  ]
+}

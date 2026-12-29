@@ -1,0 +1,58 @@
+{
+  "id": "root",
+  "title": "Augment",
+  "preview": "layouts/augment.png",
+  "type": "row",
+  "background": "chrome",
+  "terminal_padding": [6, 14],
+  "divider": {
+    "width": 1,
+    "color": "border",
+    "hover": "accent",
+    "active": "accent"
+  },
+  "children": [
+    {
+      "id": "augment-map",
+      "type": "block",
+      "size": {
+        "px": 296
+      },
+      "min": 220,
+      "max": 480,
+      "content": {
+        "mod": "augment-map"
+      }
+    },
+    {
+      "id": "main",
+      "type": "block",
+      "background": "border",
+      "content": {
+        "tab": "active",
+        "pane": {
+          "gap": 1,
+          "background": "background",
+          "border": {
+            "width": 1,
+            "color": "background"
+          },
+          "focus": {
+            "width": 1,
+            "color": "accent"
+          },
+          "focus_lone": false,
+          "veil": 0.12,
+          "lone": true,
+          "header": {
+            "content": {
+              "mod": "sheet-pane"
+            },
+            "program_background": true,
+            "height": 32
+          }
+        }
+      }
+    }
+  ]
+}

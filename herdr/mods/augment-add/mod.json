@@ -1,0 +1,20 @@
+{
+  "place": "none",
+  "title": "Augment: 添加课题",
+  "overlay": {
+    "kind": "dialog",
+    "width": 560,
+    "height": 380
+  },
+  "palette": [
+    {
+      "title": "Augment: 添加课题",
+      "command": "mod.open",
+      "args": {
+        "name": "augment-add"
+      },
+      "group": "Augment",
+      "words": "augment add quest goal 课题 添加 问题"
+    }
+  ]
+}
