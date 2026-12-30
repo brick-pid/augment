@@ -14,7 +14,7 @@ From left to right, the window uses the native system title bar and splits horiz
    - **Inline guard banner (conditional)**: Appears when switching/completing quests while Coach is `working` or while an unrecognized editor has `notes.md` open (`取消` / `确认`).
    - **Filter strip**: `全部` / `进行中` / `待合并` / `已通关`.
    - **Scrollable quest tree**: Indented rows (`depth * 12` px) with auto-expanded active ancestors, fold chevrons (`▾`/`▸`), 6 distinct status icons (`○` 未开始 `dim`, `●` 学习中 `accent`, `◇` 已拆题 `working`, `★` 待合并 `blocked`, `✓` 已通关 `done`, `◌` 已搁置 `muted`), `回炉` badge when a card hits 2 consecutive Again ratings, child completion ratio (`2/3`), and card/due count chips.
-   - **Unified bottom quest action bar**: Single consistent location for all quest actions — for the currently open quest, shows `让 Coach 写总结` + `完成本节` (or `同步笔记` if already `done`); for other quests, shows `继续原对话` + `新开` when a Coach session is bound to that quest, or `开始学习` / `开始合并` otherwise.
+   - **Unified bottom quest action bar**: Single consistent location for all quest actions — for the currently open quest, shows `提炼总结` + `完成本节` (or `同步笔记` if already `done`); for other quests, shows `继续原对话` + `新开` when a Coach session is bound to that quest, or `开始学习` / `开始合并` otherwise.
    - **Legend & shortcuts footer**: Compact 6-icon status legend, keyboard hint (`j/k 移动 · ↵ 学习 · a 加题 · r 复习`), and `回默认视图`.
 2. **Single Dojo workspace (`main`, remaining width, `{ "tab": "active" }`):**
    - The `Augment` space preserves a **single tab named `练功房`** across quest switches (replacing only the inner panes without closing the tab) with two side-by-side panes (1 px gap, `accent` focus border, 0.12 veil, 32 px `sheet-pane` headers):

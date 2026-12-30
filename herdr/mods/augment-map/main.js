@@ -227,12 +227,12 @@ export default class AugmentMap extends View {
         const res = await exec("augment", ["_api", "request-summary", quest.id]);
         const parsed = tryParseJson(res.stdout);
         if (res.code === 0 && parsed?.ok) {
-          notify({ title: "已通知 Coach 写总结", body: "总结会写入中栏 notes.md，微调后点「完成本节」即可。", level: "success" });
+          notify({ title: "正在提炼总结", body: "Coach 将把总结写入 notes.md，微调后点「完成本节」即可。", level: "success" });
         } else {
-          notify({ title: "请求总结失败", body: parsed?.error || (res.stderr || res.stdout || "无法联系 Coach").trim(), level: "error" });
+          notify({ title: "提炼总结失败", body: parsed?.error || (res.stderr || res.stdout || "无法联系 Coach").trim(), level: "error" });
         }
       } catch (err) {
-        notify({ title: "请求总结失败", body: String(err?.message ?? err), level: "error" });
+        notify({ title: "提炼总结失败", body: String(err?.message ?? err), level: "error" });
       } finally {
         this.summarizingId = null;
         cx.notify();
@@ -474,7 +474,7 @@ export default class AugmentMap extends View {
       .when(isCurrentOpen, (el) =>
         el.child(
           v_flex().gap(6).pt(2)
-            .child(div().text_size(10.5).text_color(t.dim).child(isDoneOpen ? "已通关，可继续聊并更新笔记总结" : "聊懂后点「让 Coach 写总结」，微调笔记后点「完成本节」"))
+            .child(div().text_size(10.5).text_color(t.dim).child(isDoneOpen ? "已通关，可继续聊并更新笔记总结" : "聊懂后点「提炼总结」，微调笔记后点「完成本节」"))
             .child(
               h_flex().gap(6)
                 .child(
@@ -482,7 +482,7 @@ export default class AugmentMap extends View {
                     .bg(t.raised).border_1().border_color(t.accent).text_size(11).font_medium().text_color(t.accent)
                     .when(busy, (b) => b.opacity(0.6))
                     .when(!busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.selected)).on_click((_e, cx) => this.requestSummary(selectedQuest, cx)))
-                    .child(this.summarizingId === selectedQuest.id ? "发送中…" : "让 Coach 写总结")
+                    .child(this.summarizingId === selectedQuest.id ? "发送中…" : "提炼总结")
                 )
                 .child(
                   h_flex().id("am-complete-quest").flex_none().h(28).px(10).items_center().justify_center().rounded(6)
