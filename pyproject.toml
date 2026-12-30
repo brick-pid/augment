@@ -1,6 +1,6 @@
 [project]
 name = "augment"
-version = "0.7.0"
+version = "0.8.0"
 description = "Algorithmic thinking dojo running on Herdr (macOS and Windows)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -30,12 +30,14 @@ packages = ["src/augment"]
 [tool.hatch.build.targets.wheel.force-include]
 "quests_seed" = "augment/_assets/quests_seed"
 "herdr" = "augment/_assets/herdr"
+"skills" = "augment/_assets/skills"
 
 [tool.hatch.build.targets.sdist]
 include = [
     "src/augment",
     "quests_seed",
     "herdr",
+    "skills",
     "README.md",
     "LICENSE",
     "pyproject.toml",

@@ -91,6 +91,15 @@ flowchart TD
 - `a`：打开添加课题弹窗
 - `r`：打开间隔复习弹窗
 
+## 与 Personal Agent 联动（Muse / Gemini / Antigravity / Claude）
+
+Augment 每次状态变化时都会在本地数据目录自动原子更新一份精简的 **`learning_profile.md`**（约 2–3 KB 纯 Markdown，含当前学习中、需回炉薄弱点、已掌握结论摘要与完整待学目录）：
+
+- **macOS**：`~/.local/share/augment/learning_profile.md`
+- **Windows**：`%LOCALAPPDATA%\augment\learning_profile.md`
+
+仓库内置了通用 Skill [skills/augment-bridge/SKILL.md](skills/augment-bridge/SKILL.md)：把它接入你的 Personal Agent 后，Agent 可以低成本读取你的学习前沿、结合日常代码/论文/对话精准推荐 1–2 个不重复的高价值问题，并在你确认后通过 `augment add "..." --auto --json` 实时写入 Augment 课题树。
+
 ## 平台支持与默认路径
 
 | 平台 | 数据目录（`AUGMENT_HOME` 可覆盖） | Herdr 配置目录（`HERDR_APP_HOME` 可覆盖） | 默认快捷键（加题 / 复习 / 折叠左栏） | 验证状态 |

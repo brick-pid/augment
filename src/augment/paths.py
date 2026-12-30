@@ -35,6 +35,10 @@ def ui_state_path(home: Path | None = None) -> Path:
     return (home or augment_home()) / "ui_state.json"
 
 
+def learning_profile_path(home: Path | None = None) -> Path:
+    return (home or augment_home()) / "learning_profile.md"
+
+
 def quests_root(home: Path | None = None) -> Path:
     return (home or augment_home()) / "quests"
 

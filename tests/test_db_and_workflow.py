@@ -319,6 +319,47 @@ def test_heptabase_card_binding_and_coach_sync_instructions(tmp_path: Path) -> N
         assert "edit_note_card_content" in instr_after
 
 
+def test_learning_profile_auto_sync_for_personal_agents(tmp_path: Path) -> None:
+    from augment.paths import learning_profile_path
+
+    t0 = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
+    with AugmentDB(home=tmp_path) as db:
+        ensure_seeded(db)
+        # Pass one quest and link Heptabase, activate another, and create a rework card
+        workflow.prepare_study(db, "react-vs-cot", now=t0)
+        workflow.pass_quest(
+            db,
+            "react-vs-cot",
+            motivation="避免一次性全盘规划在动态环境失真",
+            mechanism="推理与工具观察交替闭环",
+            now=t0,
+        )
+        db.set_quest_heptabase("react-vs-cot", "11111111-2222-4333-8444-555555555555")
+
+        workflow.prepare_study(db, "bm25-saturation", now=t0)
+        card, _ = workflow.add_card(
+            db,
+            "bm25-saturation",
+            card_type=CardType.IDEA,
+            question="BM25 的 k1 控制什么？",
+            answer="词频增益的饱和速度。",
+        )
+        workflow.review_card(db, card.id, 1, now=t0)
+        workflow.review_card(db, card.id, 1, now=t0 + timedelta(minutes=1))
+
+        profile_file = learning_profile_path(tmp_path)
+        assert profile_file.is_file()
+        text = profile_file.read_text(encoding="utf-8")
+        assert "# Augment Learning Profile" in text
+        assert "## 1. 当前学习中" in text and "bm25-saturation" in text
+        assert "## 2. 需回炉补强" in text and "BM25 的 k1 控制什么？" in text
+        assert "## 4. 已掌握" in text and "react-vs-cot" in text and "Heptabase 已同步" in text
+        assert "避免一次性全盘规划" in text
+        assert "## 5. 能力域与课题目录" in text and "memory-rag" in text
+        assert 'augment add "<具体核心问题>"' in text
+        assert len(text.encode("utf-8")) < 8192
+
+
 def test_migration_todo_with_children_to_split_and_study_rejects_groups(tmp_path: Path) -> None:
     # Seed DB, then manually regress root & agent-loop back to `todo` to simulate v0.3.0 DB
     with AugmentDB(home=tmp_path) as db:

@@ -1060,11 +1060,14 @@ class AugmentDB:
         )
 
     def export_ui_state(self, *, now: datetime | None = None) -> Path:
-        """Atomically write ui_state.json."""
+        """Atomically write ui_state.json and compact learning_profile.md."""
+        from augment.profile import write_learning_profile
+
         state = self.build_ui_state(now=now)
         target = ui_state_path(self.home)
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.parent / f".{target.name}.{os.getpid()}.tmp"
         tmp.write_text(state.model_dump_json(indent=2), encoding="utf-8")
         os.replace(tmp, target)
+        write_learning_profile(self.home, state, rework_cards=self.list_rework_cards())
         return target
