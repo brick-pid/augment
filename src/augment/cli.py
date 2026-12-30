@@ -14,7 +14,7 @@ from typing import Annotated, Optional
 import typer
 
 from augment.db import AugmentDB
-from augment.models import CardType, Quest, QuestStatus, parse_iso_utc, utc_now
+from augment.models import CardType, Quest, QuestKind, QuestRef, QuestStatus, parse_iso_utc, utc_now
 from augment.paths import quest_dir
 from augment.workspace import STATUS_ZH, ensure_seeded
 
@@ -877,6 +877,164 @@ def api_complete(
                     "next_quest_id": next_id,
                     "next_quest_title": next_q.title if next_q else None,
                 },
+                ensure_ascii=False,
+            )
+        )
+
+
+def _parse_ref_options(raw_refs: list[str] | None) -> list[QuestRef] | None:
+    if raw_refs is None:
+        return None
+    parsed: list[QuestRef] = []
+    for item in raw_refs:
+        clean = item.strip()
+        if not clean:
+            continue
+        if "::" in clean:
+            t, u = clean.split("::", 1)
+            parsed.append(QuestRef(title=t.strip() or u.strip(), url=u.strip()))
+        else:
+            parsed.append(QuestRef(title=clean, url=clean))
+    return parsed
+
+
+@api_app.command("get")
+def api_get(
+    quest_ref: Annotated[Optional[str], typer.Argument(help="节点 ID；留空返回整棵课题树与统计")] = None,
+) -> None:
+    """原子读接口：不传 ID 返回整棵树快照，传 ID 返回该节点上下文、子题与卡片。"""
+    with _open_db() as db:
+        if quest_ref is None:
+            typer.echo(db.build_ui_state().model_dump_json(indent=2))
+            return
+        try:
+            quest = db.resolve_quest(quest_ref)
+        except (KeyError, ValueError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        qdir = quest_dir(quest.id, db.home)
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "quest": quest.model_dump(),
+                    "ancestors": [a.model_dump() for a in db.get_ancestors(quest.id)],
+                    "children": [c.model_dump() for c in db.get_children(quest.id)],
+                    "cards": [c.model_dump() for c in db.list_cards(quest_id=quest.id)],
+                    "quest_dir": str(qdir),
+                    "notes_path": str(qdir / "notes.md"),
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+
+
+@api_app.command("create")
+def api_create(
+    title: Annotated[str, typer.Argument(help="节点标题（若未传 --question 同时作核心问题）")],
+    kind: Annotated[QuestKind, typer.Option("--kind", "-k", help="节点类型：quest / domain / goal")] = QuestKind.QUEST,
+    question: Annotated[Optional[str], typer.Option("--question", "-q", help="核心问题或主线描述")] = None,
+    parent: Annotated[Optional[str], typer.Option("--parent", "-p", help="父节点 ID、auto（AI推荐）或 none")] = None,
+    quest_id: Annotated[Optional[str], typer.Option("--id", help="自定义节点 slug ID")] = None,
+    ref: Annotated[Optional[list[str]], typer.Option("--ref", help="参考资料 '标题::URL'（可重复）")] = None,
+    order: Annotated[Optional[int], typer.Option("--order", help="同级排序位置")] = None,
+) -> None:
+    """原子增接口：统一创建 quest / domain / goal 节点，并实时同步 Herdr 左侧树。"""
+    from augment import workflow
+
+    with _open_db() as db:
+        resolved_parent = parent
+        if kind == QuestKind.QUEST and parent and parent.strip().lower() == "auto":
+            from augment.ai import suggest_parent
+
+            sug = suggest_parent(db, (question or title).strip())
+            resolved_parent = sug.recommendations[0].parent_id if sug.recommendations else None
+
+        try:
+            node = workflow.create_node(
+                db,
+                title=title,
+                question=question,
+                kind=kind,
+                parent_ref=resolved_parent,
+                quest_id=quest_id,
+                refs=_parse_ref_options(ref),
+                order_index=order,
+            )
+        except (KeyError, ValueError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        typer.echo(json.dumps({"ok": True, "quest": node.model_dump()}, indent=2, ensure_ascii=False))
+
+
+@api_app.command("update")
+def api_update(
+    quest_ref: Annotated[str, typer.Argument(help="要更新的节点 ID")],
+    title: Annotated[Optional[str], typer.Option("--title", "-t", help="新标题")] = None,
+    question: Annotated[Optional[str], typer.Option("--question", "-q", help="新核心问题")] = None,
+    parent: Annotated[Optional[str], typer.Option("--parent", "-p", help="移动到新父节点 ID（传 none 升为顶层）")] = None,
+    kind: Annotated[Optional[QuestKind], typer.Option("--kind", "-k", help="变更节点类型：quest / domain / goal")] = None,
+    ref: Annotated[Optional[list[str]], typer.Option("--ref", help="新增或替换参考资料 '标题::URL'")] = None,
+    replace_refs: Annotated[bool, typer.Option("--replace-refs", help="用 --ref 替换原有参考资料（默认追加）")] = False,
+    order: Annotated[Optional[int], typer.Option("--order", help="同级排序位置")] = None,
+) -> None:
+    """原子改接口：一次性更新节点标题、问题、父节点、类型、参考资料或排序，并实时同步 Herdr。"""
+    from augment import workflow
+
+    with _open_db() as db:
+        try:
+            updated, old_parent_id = workflow.update_node(
+                db,
+                quest_ref,
+                title=title,
+                question=question,
+                parent_ref=parent,
+                kind=kind,
+                refs=_parse_ref_options(ref),
+                replace_refs=replace_refs,
+                order_index=order,
+            )
+        except (KeyError, ValueError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "quest": updated.model_dump(),
+                    "old_parent_id": old_parent_id,
+                    "new_parent_id": updated.parent_id,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+
+
+@api_app.command("delete")
+def api_delete(
+    quest_ref: Annotated[str, typer.Argument(help="要删除的节点 ID")],
+    recursive: Annotated[bool, typer.Option("--recursive", "-r", help="若含子节点，递归删除整棵子树")] = False,
+) -> None:
+    """原子删接口：从课题树删除节点（保留本地 notes.md 不物理删盘），并实时同步 Herdr。"""
+    from augment import workflow
+
+    with _open_db() as db:
+        try:
+            deleted, removed_ids = workflow.delete_node(db, quest_ref, recursive=recursive)
+        except (KeyError, ValueError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "deleted_id": deleted.id,
+                    "removed_ids": removed_ids,
+                    "notes_preserved": True,
+                },
+                indent=2,
                 ensure_ascii=False,
             )
         )

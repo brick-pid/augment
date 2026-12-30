@@ -2,63 +2,77 @@
 name: augment-bridge
 description: >-
   Connect personal AI agents (Muse, Antigravity, Gemini CLI, Claude Code, Codex)
-  to the user's local Augment learning dojo. Use when the user asks what they
-  should study next, wants learning recommendations based on their daily work,
-  code, papers, or conversations, wants to check what they have already mastered
-  or need to review in Augment, or wants to add a newly discovered topic into
-  Augment without duplicating existing quests.
+  to the user's local Augment learning dojo using four orthogonal atomic CRUD
+  primitives (get, create, update, delete) with real-time Herdr sidebar sync.
+  Use when the user wants learning recommendations from daily context, wants to
+  inspect their mastered/weak topics, or wants an agent to restructure their
+  learning tree.
 ---
 
 # Augment Bridge Skill
 
-This skill lets any local personal agent read the user's **Augment** learning frontier and recommend high-signal, non-duplicate algorithmic/engineering quests without cluttering the quest tree.
+This `SKILL.md` lives right beside `learning_profile.md` inside the user's Augment data directory (`~/.local/share/augment/` on macOS, `%LOCALAPPDATA%\augment\` on Windows, or `$AUGMENT_HOME/`). Any agent with access to this folder gets both the live learning profile and the minimal atomic API.
 
-## 1. Read the User's Learning Profile First
+## 1. Read First (Zero-Cost Context)
 
-This `SKILL.md` lives right alongside `learning_profile.md` inside the user's Augment data directory (any agent with read access to this folder gets both the skill instructions and live profile together):
+Always read `learning_profile.md` (~4 KB) before recommending or restructuring anything:
+- Check **当前学习中**, **需回炉补强** (weak cards rated Again ≥ 2), **已掌握** (avoid re-explaining basics), and **能力域与课题目录** (strict deduplication).
+- For deep detail on any specific node, run `augment _api get <id>` or read `quests/<id>/notes.md`.
 
-- **macOS**: `~/.local/share/augment/` (`SKILL.md` + `learning_profile.md`)
-- **Windows**: `%LOCALAPPDATA%\augment\` (`SKILL.md` + `learning_profile.md`)
-- **Custom override**: `$AUGMENT_HOME/`
+## 2. Four Orthogonal Atomic Primitives (`augment _api`)
 
-Always read `learning_profile.md` before recommending anything (fast, ~4 KB, zero CLI startup). If the file does not exist yet, initialize/refresh it once with `augment --json`.
+**Never edit `augment.db`, `ui_state.json`, or `learning_profile.md` directly.** Every `augment _api` write atomically updates SQLite + `ui_state.json` + `learning_profile.md`, so Herdr's sidebar refreshes live within milliseconds.
 
-For deeper context on a specific quest (e.g., to check what nuances the user already understood before proposing a deeper follow-up), read:
+Unless the user explicitly asked for direct execution, **summarize proposed tree changes in chat and wait for confirmation before running write commands**.
 
-- `<augment_home>/quests/<quest_id>/notes.md`
-- `<augment_home>/quests/<quest_id>/quest.md`
-
-## 2. How to Recommend High-Signal Topics
-
-Cross-reference the user's **daily context** (recent codebases, papers, debugging sessions, Heptabase notes, or active conversation) against `learning_profile.md`:
-
-1. **Strict deduplication**: Check Sections 1, 4, and 5 of `learning_profile.md`. Never recommend a topic already in `todo`, `active`, or `done` as a basic intro.
-2. **Prioritize high-leverage angles**:
-   - **Reinforce weak spots (`需回炉补强`)**: If a topic connects to a card rated Again ≥ 2 times, frame a concrete counterexample or intuition-building angle.
-   - **Build on mastered nodes (`已掌握`)**: Don't re-explain basics the user already passed; propose a deeper **follow-up** mechanism or cross-system comparison.
-   - **Bridge live work to core principles**: Turn concrete engineering friction or paper ideas the user just encountered into a sharp **Motivation + Implementation Mechanism** question (not a vague keyword like "学习 RAG").
-3. **Keep recommendations minimal (1–2 candidates)**:
-   For each candidate, present:
-   - **精炼标题**（≤ 20 字）
-   - **核心问题**（一句话问清「为什么这样设计 + 底层机制是什么」）
-   - **建议父节点**（从能力域 `domain` 或某个已有 `quest` 中挑选）
-   - **推荐理由**（一句话关联到用户当前的上下文或学习画像）
-
-## 3. Add Quests Cleanly (Confirm First)
-
-Unless the user explicitly asks you to add directly (e.g., "直接帮我加进 Augment"), **always propose 1–2 candidates in chat first** and wait for confirmation before writing — never bulk-dump unconfirmed items into the quest tree.
-
-Once confirmed, add via the `augment` CLI (Herdr's sidebar refreshes live automatically):
-
+### 1) `get` — Read the tree or a single node
 ```bash
-# Let Augment's AI recommend and attach to the best parent automatically
-augment add "<具体核心问题>" --title "<20字内精炼标题>" --auto --json
-
-# Or attach to a specific domain or parent quest ID from learning_profile.md
-augment add "<具体核心问题>" --parent <parent_id> --title "<20字内精炼标题>" --json
+augment _api get                # Full tree, stats, and due preview (JSON)
+augment _api get <id>           # Single node with ancestors, children, cards, and notes_path
 ```
 
-## 4. Check Due Reviews / Status When Helpful
+### 2) `create` — Create any node (`quest`, `domain`, or `goal`)
+```bash
+# Create a quest with AI-recommended parent (`--parent auto`) or explicit parent ID
+augment _api create "<20字内精炼标题>" \
+  --kind quest \
+  --question "<聚焦动机与实现机制的具体核心问题>" \
+  --parent auto \
+  [--ref "资料标题::https://..."] \
+  [--order <整数>]
 
-- If `learning_profile.md` shows `当前到期 > 0`, you may briefly remind the user they have due FSRS cards (`augment review` or `⌘⇧R` in Herdr).
-- Never modify `augment.db` directly and never overwrite `<quest_id>/notes.md` without explicit user instruction.
+# Create a capability domain under root (or another goal)
+augment _api create "<能力域名称>" \
+  --kind domain \
+  --question "<该领域的核心主线问题>" \
+  [--parent root] [--id <slug>]
+
+# Create a top-level long-term goal
+augment _api create "<长期目标名称>" --kind goal --question "<目标描述>"
+```
+
+### 3) `update` — Edit metadata, reparent, reorder, or change node kind in one atomic call
+```bash
+augment _api update <id> \
+  [--title "<新标题>"] \
+  [--question "<新核心问题>"] \
+  [--parent <new_parent_id|none>] \
+  [--kind quest|domain|goal] \
+  [--order <整数>] \
+  [--ref "资料标题::https://..."] \
+  [--replace-refs]
+```
+- Reparenting (`--parent`) prevents cycles automatically and reconciles both old and new parent `split`/`ready` states.
+
+### 4) `delete` — Remove obsolete nodes safely
+```bash
+augment _api delete <id>               # Leaf node (fails safely if children exist)
+augment _api delete <id> --recursive   # Subtree (ONLY after explicit user confirmation!)
+```
+- Deleting removes the node from the tree while **preserving `quests/<id>/notes.md` on disk** so handwritten notes are never lost irreversibly.
+
+## 3. Recommendation & Restructuring Principles
+
+1. **Signal over noise**: Recommend at most **1–2** sharp questions framed around **Motivation + Implementation Mechanism** (never vague keywords like "学习 RAG").
+2. **Reinforce weak spots first**: Connect the user's live code/papers/conversations to `需回炉补强` gaps or next-level follow-ups on `已掌握` quests.
+3. **Never touch `notes.md` unasked** and never run `--recursive` delete without listing every affected node for user approval.

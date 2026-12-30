@@ -130,18 +130,13 @@ def render_learning_profile(
 
     lines.extend(
         [
-            "## 6. 外部 Agent 推荐与写入接口",
+            "## 6. 外部 Agent 原子 CRUD 接口（正交无重叠，写入后 Herdr 实时刷新）",
             "",
-            "- **推荐原则**：结合用户当前代码、论文或日常讨论，提炼 1–2 个聚焦**动机（Motivation）与实现机制（Mechanism）**的具体问题；推荐前先对照第 4–5 节查重，先在对话中向用户提议，确认后再执行写入。",
-            "- **深入阅读单个课题笔记**：`quests/<quest_id>/notes.md` 与 `quests/<quest_id>/quest.md`。",
-            "- **自动智能挂载父节点写入**：",
-            "  ```bash",
-            '  augment add "<具体核心问题>" --title "<20字内精炼标题>" --auto --json',
-            "  ```",
-            "- **指定父节点（能力域或已有课题）写入**：",
-            "  ```bash",
-            '  augment add "<具体核心问题>" --parent <parent_id> --title "<20字内精炼标题>" --json',
-            "  ```",
+            "- **原则**：不要直接编辑 `augment.db`、`ui_state.json` 或本文件；写操作前先在对话中向用户说明方案并确认。",
+            "- **查 (`get`)**：`augment _api get [id]`（不传 ID 查整棵树，传 ID 查单节点上下文/子题/卡片；笔记见 `quests/<id>/notes.md`）",
+            "- **增 (`create`)**：`augment _api create \"<标题>\" --kind quest|domain|goal [--question \"<核心问题>\"] [--parent <id>|auto|none] [--ref \"标题::URL\"] [--order N]`",
+            "- **改/移 (`update`)**：`augment _api update <id> [--title \"...\"] [--question \"...\"] [--parent <new_parent>|none] [--kind quest|domain|goal] [--order N] [--ref \"标题::URL\"] [--replace-refs]`",
+            "- **删 (`delete`)**：`augment _api delete <id> [--recursive]`（保留本地 `notes.md` 不物理删盘）",
             "",
         ]
     )

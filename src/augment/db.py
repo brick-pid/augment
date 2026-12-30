@@ -733,6 +733,182 @@ class AugmentDB:
             )
             self.conn.commit()
 
+    def _reconcile_parent_after_child_removed(self, parent_id: str | None, *, now: datetime | None = None) -> None:
+        if parent_id is None:
+            return
+        parent = self.get_quest(parent_id)
+        if parent is None:
+            return
+        children = self.get_children(parent_id)
+        if not children:
+            if parent.kind == QuestKind.QUEST and parent.status in {QuestStatus.SPLIT, QuestStatus.READY}:
+                self.conn.execute(
+                    "UPDATE quests SET status = ?, updated_at = ? WHERE id = ?",
+                    (QuestStatus.TODO.value, iso_utc(now or utc_now()), parent_id),
+                )
+                self.conn.commit()
+            return
+        self.recompute_parent_ready(parent_id, now=now)
+
+    def update_quest_fields(
+        self,
+        quest_id: str,
+        *,
+        title: str | None = None,
+        question: str | None = None,
+        kind: QuestKind | None = None,
+        refs: Iterable[QuestRef] | None = None,
+        replace_refs: bool = False,
+        order_index: int | None = None,
+        sync_ui: bool = True,
+    ) -> Quest:
+        """Edit quest metadata (title, core question, kind, refs, or sibling order)."""
+        existing = self.get_quest(quest_id)
+        if existing is None:
+            raise KeyError(f"课题不存在: {quest_id}")
+
+        new_title = existing.title if title is None else title.strip()
+        if not new_title:
+            raise ValueError("课题标题不能为空。")
+        new_question = existing.question if question is None else question.strip()
+        if not new_question:
+            raise ValueError("课题核心问题不能为空。")
+        new_kind = existing.kind if kind is None else kind
+
+        if refs is not None:
+            incoming = list(refs)
+            if replace_refs:
+                new_refs = incoming
+            else:
+                seen_urls = {r.url for r in existing.refs}
+                new_refs = list(existing.refs) + [r for r in incoming if r.url not in seen_urls]
+        else:
+            new_refs = list(existing.refs)
+
+        new_order = existing.order_index if order_index is None else int(order_index)
+        now_iso = iso_utc()
+        self.conn.execute(
+            """
+            UPDATE quests
+            SET title = ?, question = ?, kind = ?, refs_json = ?, order_index = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                new_title,
+                new_question,
+                new_kind.value,
+                json.dumps([r.model_dump() for r in new_refs], ensure_ascii=False),
+                new_order,
+                now_iso,
+                quest_id,
+            ),
+        )
+        self.conn.commit()
+        if sync_ui:
+            self.export_ui_state()
+        updated = self.get_quest(quest_id)
+        assert updated is not None
+        return updated
+
+    def move_quest(
+        self,
+        quest_id: str,
+        new_parent_id: str | None,
+        *,
+        order_index: int | None = None,
+        sync_ui: bool = True,
+    ) -> tuple[Quest, str | None]:
+        """Reparent a quest safely (prevents cycles and reconciles both old and new parents)."""
+        quest = self.get_quest(quest_id)
+        if quest is None:
+            raise KeyError(f"课题不存在: {quest_id}")
+
+        if new_parent_id is not None:
+            if new_parent_id == quest.id:
+                raise ValueError("不能将课题移动到自己下面。")
+            target_parent = self.get_quest(new_parent_id)
+            if target_parent is None:
+                raise KeyError(f"目标父节点不存在: {new_parent_id}")
+            ancestor_ids = {a.id for a in self.get_ancestors(new_parent_id)}
+            if quest.id in ancestor_ids:
+                raise ValueError(f"不能将课题 `{quest.id}` 移动到其子孙节点 `{new_parent_id}` 下面（会形成环）。")
+
+        old_parent_id = quest.parent_id
+        if order_index is None:
+            siblings = [s for s in self.get_children(new_parent_id) if s.id != quest.id]
+            new_order = max((s.order_index for s in siblings), default=-1) + 1
+        else:
+            new_order = int(order_index)
+
+        now_iso = iso_utc()
+        self.conn.execute(
+            "UPDATE quests SET parent_id = ?, order_index = ?, updated_at = ? WHERE id = ?",
+            (new_parent_id, new_order, now_iso, quest.id),
+        )
+        self.conn.commit()
+
+        if new_parent_id is not None:
+            new_parent = self.get_quest(new_parent_id)
+            if new_parent is not None and new_parent.status in {QuestStatus.TODO, QuestStatus.ACTIVE}:
+                validate_transition(new_parent.status, QuestStatus.SPLIT)
+                self.conn.execute(
+                    "UPDATE quests SET status = ?, updated_at = ? WHERE id = ?",
+                    (QuestStatus.SPLIT.value, now_iso, new_parent_id),
+                )
+                self.conn.commit()
+            self.recompute_parent_ready(new_parent_id)
+
+        if old_parent_id != new_parent_id:
+            self._reconcile_parent_after_child_removed(old_parent_id)
+
+        if sync_ui:
+            self.export_ui_state()
+        updated = self.get_quest(quest.id)
+        assert updated is not None
+        return updated, old_parent_id
+
+    def delete_quest(
+        self,
+        quest_id: str,
+        *,
+        recursive: bool = False,
+        sync_ui: bool = True,
+    ) -> tuple[Quest, list[str]]:
+        """Delete a quest (and optionally its entire subtree), preserving notes.md files on disk."""
+        quest = self.get_quest(quest_id)
+        if quest is None:
+            raise KeyError(f"课题不存在: {quest_id}")
+
+        direct_children = self.get_children(quest.id)
+        if direct_children and not recursive:
+            names = ", ".join(f"{c.id}({c.title})" for c in direct_children[:6])
+            raise ValueError(
+                f"课题 `{quest.id}` 下仍有 {len(direct_children)} 个子节点（{names}）；"
+                "请先移走子节点，或明确加上 `--recursive` 递归删除整棵子树。"
+            )
+
+        # Collect all IDs to be deleted via DFS so we can clean current_quest_id accurately.
+        to_delete: list[str] = []
+        stack = [quest.id]
+        while stack:
+            nid = stack.pop()
+            to_delete.append(nid)
+            for child in self.get_children(nid):
+                stack.append(child.id)
+
+        old_parent_id = quest.parent_id
+        current_id = self.get_meta("current_quest_id")
+        if current_id in set(to_delete):
+            self.set_meta("current_quest_id", None)
+
+        self.conn.execute("DELETE FROM quests WHERE id = ?", (quest.id,))
+        self.conn.commit()
+
+        self._reconcile_parent_after_child_removed(old_parent_id)
+        if sync_ui:
+            self.export_ui_state()
+        return quest, to_delete
+
     # ------------------------------------------------------------------
     # Cards & FSRS reviews
     # ------------------------------------------------------------------

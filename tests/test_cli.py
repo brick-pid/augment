@@ -140,3 +140,103 @@ def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     rate_data = json.loads(runner.invoke(app, ["_api", "rate", cid, "3", "--duration-ms", "1500"]).output)
     assert rate_data["ok"] is True
     assert rate_data["remaining_due"] == 0
+
+
+def test_atomic_agent_crud_primitives_get_create_update_delete(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AUGMENT_HOME", str(tmp_path))
+
+    # 1. GET full tree
+    res_tree = runner.invoke(app, ["_api", "get"])
+    assert res_tree.exit_code == 0, res_tree.output
+    assert json.loads(res_tree.output)["stats"]["total_quests"] == 33
+
+    # 2. CREATE a new capability domain and a quest under it
+    res_dom = runner.invoke(
+        app,
+        [
+            "_api",
+            "create",
+            "多模态 Agent",
+            "--kind",
+            "domain",
+            "--question",
+            "为什么视觉-动作闭环比纯文本工具调用更容易出现状态漂移？",
+            "--id",
+            "multimodal-agent",
+        ],
+    )
+    assert res_dom.exit_code == 0, res_dom.output
+    assert json.loads(res_dom.output)["quest"]["kind"] == "domain"
+
+    res_q = runner.invoke(
+        app,
+        [
+            "_api",
+            "create",
+            "GUI Grounding 误差",
+            "--kind",
+            "quest",
+            "--question",
+            "为什么坐标定位误差会在多步 GUI 交互中指数放大？",
+            "--parent",
+            "multimodal-agent",
+            "--ref",
+            "OSWorld::https://arxiv.org/abs/2404.07972",
+        ],
+    )
+    assert res_q.exit_code == 0, res_q.output
+    qid = json.loads(res_q.output)["quest"]["id"]
+
+    # Adding child automatically transitioned the new domain to `split`
+    dom_detail = json.loads(runner.invoke(app, ["_api", "get", "multimodal-agent"]).output)
+    assert dom_detail["quest"]["status"] == "split"
+    assert len(dom_detail["children"]) == 1
+
+    # 3. UPDATE atomically edits title, appends ref, sets order, AND reparents to `agent-loop`
+    res_upd = runner.invoke(
+        app,
+        [
+            "_api",
+            "update",
+            qid,
+            "--title",
+            "GUI Grounding 漂移分析",
+            "--parent",
+            "agent-loop",
+            "--order",
+            "0",
+            "--ref",
+            "SeeClick::https://arxiv.org/abs/2401.10935",
+        ],
+    )
+    assert res_upd.exit_code == 0, res_upd.output
+    upd_payload = json.loads(res_upd.output)
+    assert upd_payload["old_parent_id"] == "multimodal-agent"
+    assert upd_payload["new_parent_id"] == "agent-loop"
+    assert upd_payload["quest"]["title"] == "GUI Grounding 漂移分析"
+    assert len(upd_payload["quest"]["refs"]) == 2
+
+    # Cycle protection: cannot move parent under its own descendant
+    bad_cycle = runner.invoke(app, ["_api", "update", "agent-loop", "--parent", qid])
+    assert bad_cycle.exit_code == 1
+    assert "环" in json.loads(bad_cycle.output)["error"]
+
+    # 4. DELETE rejects non-empty domain without --recursive, succeeds with leaf or --recursive, preserves notes.md
+    runner.invoke(app, ["study", qid, "--no-herdr", "--json"])
+    notes_file = tmp_path / "quests" / qid / "notes.md"
+    notes_file.write_text("# My handwritten note\n", encoding="utf-8")
+
+    # Move back under multimodal-agent to test recursive guard
+    assert runner.invoke(app, ["_api", "update", qid, "--parent", "multimodal-agent"]).exit_code == 0
+    bad_del = runner.invoke(app, ["_api", "delete", "multimodal-agent"])
+    assert bad_del.exit_code == 1
+    assert "--recursive" in json.loads(bad_del.output)["error"]
+
+    ok_del = runner.invoke(app, ["_api", "delete", "multimodal-agent", "--recursive"])
+    assert ok_del.exit_code == 0, ok_del.output
+    del_payload = json.loads(ok_del.output)
+    assert set(del_payload["removed_ids"]) == {"multimodal-agent", qid}
+    # Handwritten notes.md is NEVER destroyed on disk!
+    assert notes_file.is_file() and "handwritten" in notes_file.read_text(encoding="utf-8")
+    # ui_state.json and learning_profile.md are synced immediately
+    assert "multimodal-agent" not in (tmp_path / "learning_profile.md").read_text(encoding="utf-8")

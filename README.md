@@ -98,7 +98,7 @@ Augment 每次状态变化时都会在本地数据目录自动同步两份给外
 - **macOS**：`~/.local/share/augment/`（`SKILL.md` + `learning_profile.md`）
 - **Windows**：`%LOCALAPPDATA%\augment\`（`SKILL.md` + `learning_profile.md`）
 
-只需把该目录交给你的 Personal Agent，Agent 就能通过 `SKILL.md` 与 `learning_profile.md` 低成本读取你的学习前沿、结合日常代码/论文/对话精准推荐 1–2 个不重复的高价值问题，并在你确认后调用 `augment add "..." --auto --json` 实时写入 Augment 课题树。
+只需把该目录交给你的 Personal Agent，Agent 就能通过 `SKILL.md` 与 `learning_profile.md` 低成本读取你的学习前沿、结合日常上下文推荐不重复的高价值问题，并通过 4 个正交原子命令（`augment _api get / create / update / delete`）安全地增删改查和重构整棵学习树，每次变更都会实时反映在 Herdr 左侧栏。
 
 ## 平台支持与默认路径
 

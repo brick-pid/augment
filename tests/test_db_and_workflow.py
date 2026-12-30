@@ -359,7 +359,9 @@ def test_learning_profile_auto_sync_for_personal_agents(tmp_path: Path) -> None:
         assert "## 4. 已掌握" in text and "react-vs-cot" in text and "Heptabase 已同步" in text
         assert "避免一次性全盘规划" in text
         assert "## 5. 能力域与课题目录" in text and "memory-rag" in text
-        assert 'augment add "<具体核心问题>"' in text
+        assert "augment _api create" in text
+        assert "augment _api update" in text
+        assert "augment _api delete" in text
         assert len(text.encode("utf-8")) < 8192
 
 

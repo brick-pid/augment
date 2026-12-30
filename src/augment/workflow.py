@@ -85,6 +85,117 @@ def add_quest(
     return quest
 
 
+def create_node(
+    db: AugmentDB,
+    *,
+    title: str,
+    question: str | None = None,
+    kind: QuestKind = QuestKind.QUEST,
+    parent_ref: str | None = None,
+    quest_id: str | None = None,
+    refs: Iterable[QuestRef] | None = None,
+    order_index: int | None = None,
+) -> Quest:
+    """Atomic CREATE primitive: create any quest, domain, or goal node and sync UI."""
+    clean_title = title.strip()
+    clean_q = (question or clean_title).strip()
+    if not clean_title and not clean_q:
+        raise ValueError("节点标题或核心问题不能为空。")
+    if not clean_title:
+        clean_title = clean_q[:48]
+
+    parent_id: str | None = None
+    if kind != QuestKind.GOAL:
+        if parent_ref is not None:
+            if parent_ref.strip().lower() not in {"none", "null"}:
+                parent_id = db.resolve_quest(parent_ref).id
+        else:
+            root = db.get_quest("root")
+            if root is not None:
+                parent_id = root.id
+
+    node = db.create_quest(
+        title=clean_title,
+        question=clean_q,
+        parent_id=parent_id,
+        kind=kind,
+        status=QuestStatus.TODO,
+        quest_id=quest_id,
+        refs=refs,
+        order_index=order_index,
+        sync_ui=False,
+    )
+    sync_quest_and_parent_files(db, node.id)
+    db.export_ui_state()
+    return node
+
+
+def update_node(
+    db: AugmentDB,
+    quest_ref: str,
+    *,
+    title: str | None = None,
+    question: str | None = None,
+    parent_ref: str | None = None,
+    kind: QuestKind | None = None,
+    refs: Iterable[QuestRef] | None = None,
+    replace_refs: bool = False,
+    order_index: int | None = None,
+) -> tuple[Quest, str | None]:
+    """Atomic UPDATE primitive: edit metadata, kind, refs, order, and/or reparent in one call."""
+    if all(v is None for v in (title, question, parent_ref, kind, refs, order_index)):
+        raise ValueError("请至少提供一个需要更新的字段（--title / --question / --parent / --kind / --ref / --order）。")
+
+    quest = db.resolve_quest(quest_ref)
+    old_parent_id = quest.parent_id
+    updated = quest
+
+    if any(v is not None for v in (title, question, kind, refs)) or (order_index is not None and parent_ref is None):
+        updated = db.update_quest_fields(
+            quest.id,
+            title=title,
+            question=question,
+            kind=kind,
+            refs=refs,
+            replace_refs=replace_refs,
+            order_index=order_index if parent_ref is None else None,
+            sync_ui=False,
+        )
+
+    if parent_ref is not None:
+        new_parent_id = None if parent_ref.strip().lower() in {"none", "null"} else db.resolve_quest(parent_ref).id
+        updated, old_parent_id = db.move_quest(
+            quest.id,
+            new_parent_id,
+            order_index=order_index,
+            sync_ui=False,
+        )
+
+    sync_quest_and_parent_files(db, updated.id)
+    if old_parent_id and old_parent_id != updated.parent_id and db.get_quest(old_parent_id) is not None:
+        ensure_quest_workspace(db, old_parent_id)
+    if (quest_dir(updated.id, db.home) / "AGENTS.md").exists():
+        sync_coach_instructions(db, updated)
+    db.export_ui_state()
+    return updated, old_parent_id
+
+
+def delete_node(
+    db: AugmentDB,
+    quest_ref: str,
+    *,
+    recursive: bool = False,
+) -> tuple[Quest, list[str]]:
+    """Atomic DELETE primitive: remove a leaf or recursive subtree (preserving notes.md on disk)."""
+    quest = db.resolve_quest(quest_ref)
+    old_parent_id = quest.parent_id
+    deleted, removed_ids = db.delete_quest(quest.id, recursive=recursive, sync_ui=False)
+    if old_parent_id and db.get_quest(old_parent_id) is not None:
+        ensure_quest_workspace(db, old_parent_id)
+    db.export_ui_state()
+    return deleted, removed_ids
+
+
 def pick_default_quest(db: AugmentDB) -> Quest | None:
     """Pick the best quest to resume/start when `augment study` is called without an ID."""
     current_id = db.get_current_quest_id()
