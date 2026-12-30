@@ -78,8 +78,8 @@ def test_suggest_parent_ai_happy_path_and_invalid_id_filtering(
                                     {
                                         "recommendations": [
                                             {"parent_id": "non-existent-id", "reason": "hallucinated"},
-                                            {"parent_id": "context-eng", "reason": "聚焦长上下文压缩与信息保留"},
-                                            {"parent_id": "context-compression", "reason": "上下文摘要的直接深入子题"},
+                                            {"parent_id": "agent-loop", "reason": "聚焦 Agent Harness 压缩与上下文运行机制"},
+                                            {"parent_id": "context-compression", "reason": "上下文压缩的直接深入子题"},
                                         ],
                                         "suggested_title": "KV Cache 压缩信息损失",
                                     },
@@ -110,8 +110,8 @@ def test_suggest_parent_ai_happy_path_and_invalid_id_filtering(
         assert captured["payload"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
 
         # Hallucinated ID filtered out; valid IDs preserved in order
-        assert [r.parent_id for r in res.recommendations] == ["context-eng", "context-compression"]
-        assert res.recommendations[0].title == "上下文工程"
+        assert [r.parent_id for r in res.recommendations] == ["agent-loop", "context-compression"]
+        assert res.recommendations[0].title == "Agent Harness 运行机制"
         assert res.suggested_title == "KV Cache 压缩信息损失"
 
 
@@ -122,11 +122,11 @@ def test_suggest_parent_offline_and_http_error_fallback(
         ensure_seeded(db)
 
         # 1. Offline mode (set by conftest) -> local lexical fallback
-        local_res = suggest_parent(db, "为什么 BM25 检索在语义改写下不如向量融合？")
+        local_res = suggest_parent(db, "为什么个人长期记忆需要把 World State 索引和原始证据分开维护？")
         assert local_res.source == "local"
         assert len(local_res.recommendations) >= 1
         top_ids = [r.parent_id for r in local_res.recommendations]
-        assert "memory-rag" in top_ids or "bm25-saturation" in top_ids
+        assert "memory-rag" in top_ids or "progressive-disclosure" in top_ids or "anchor-evidence" in top_ids
 
         # 2. HTTP error -> graceful fallback without leaking API key
         monkeypatch.delenv("AUGMENT_AI_OFFLINE", raising=False)

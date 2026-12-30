@@ -5,371 +5,423 @@
       "id": "root",
       "parent_id": null,
       "kind": "goal",
+      "title": "Agent 长期记忆与 Harness 工程",
+      "question": "怎样为 Agent 长期维护可靠的记忆与世界状态，构建稳健的 Harness 运行机制，并用科学评测与实验持续迭代？",
       "status": "split",
-      "title": "Agent 与 Harness 的算法思想",
-      "question": "为什么现代 LLM Agent 与 Harness 会演化出循环规划、上下文工程、记忆检索、多 Agent 协作、测试时计算与评测校准这套机制？去掉其中任意一环时系统会在什么场景下失效？",
+      "order_index": 0,
       "refs": [
-        { "title": "Anthropic: Building Effective Agents", "url": "https://www.anthropic.com/engineering/building-effective-agents" },
-        { "title": "Lilian Weng: LLM Powered Autonomous Agents", "url": "https://lilianweng.github.io/posts/2023-06-23-agent/" }
-      ]
-    },
-    {
-      "id": "agent-loop",
-      "parent_id": "root",
-      "kind": "domain",
-      "status": "split",
-      "title": "Agent 循环与规划",
-      "question": "为什么单步生成在长程任务中容易崩坏？ReAct、Reflexion、Tree of Thoughts 与 LATS 分别用什么反馈与搜索机制弥补，又在什么预算条件下失效？",
-      "refs": [
-        { "title": "Anthropic: Building Effective Agents", "url": "https://www.anthropic.com/engineering/building-effective-agents" }
-      ]
-    },
-    {
-      "id": "react-vs-cot",
-      "parent_id": "agent-loop",
-      "kind": "quest",
-      "status": "todo",
-      "title": "ReAct：推理与行动交替耦合",
-      "question": "为什么 ReAct 要把推理（Thought）与行动（Action/Observation）交替耦合，而不是先一次性规划完整步骤再执行？在什么环境条件下它反而会陷入重复死循环？",
-      "refs": [
-        { "title": "Yao et al. (2022) ReAct: Synergizing Reasoning and Acting in Language Models", "url": "https://arxiv.org/abs/2210.03629" }
-      ]
-    },
-    {
-      "id": "reflexion-credit",
-      "parent_id": "agent-loop",
-      "kind": "quest",
-      "status": "todo",
-      "title": "Reflexion：语言级反思与试错",
-      "question": "为什么把失败轨迹总结成自然语言反思写入短期记忆能在不改权重的情况下跨轮提升？当环境反馈稀疏或存在误导信号时，Reflexion 为什么会失效？",
-      "refs": [
-        { "title": "Shinn et al. (2023) Reflexion: Language Agents with Verbal Reinforcement Learning", "url": "https://arxiv.org/abs/2303.11366" }
-      ]
-    },
-    {
-      "id": "tot-vs-lats",
-      "parent_id": "agent-loop",
-      "kind": "quest",
-      "status": "todo",
-      "title": "Tree of Thoughts 与 LATS 搜索",
-      "question": "为什么 Tree of Thoughts 需要显式分支与回溯，而 LATS 又把环境反馈引入树搜索？当自评估器（Value Function）不准时，这两类搜索为什么会失效？",
-      "refs": [
-        { "title": "Yao et al. (2023) Tree of Thoughts", "url": "https://arxiv.org/abs/2305.10601" },
-        { "title": "Zhou et al. (2023) Language Agent Tree Search (LATS)", "url": "https://arxiv.org/abs/2310.04406" }
-      ]
-    },
-    {
-      "id": "context-eng",
-      "parent_id": "root",
-      "kind": "domain",
-      "status": "split",
-      "title": "上下文工程",
-      "question": "为什么把所有信息直接堆进长上下文窗口仍会导致推理退化？压缩摘要、渐进式披露与子 Agent 隔离各自在什么条件下有效或失效？",
-      "refs": [
-        { "title": "Anthropic: Effective Context Engineering for AI Agents", "url": "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents" },
-        { "title": "Liu et al. (2023) Lost in the Middle", "url": "https://arxiv.org/abs/2307.03172" }
-      ]
-    },
-    {
-      "id": "context-compression",
-      "parent_id": "context-eng",
-      "kind": "quest",
-      "status": "todo",
-      "title": "上下文压缩与摘要权衡",
-      "question": "为什么长轨迹中的上下文摘要必然是有损压缩？哪些关键状态信息一旦被摘要化就会不可逆地导致后续推理失效？",
-      "refs": [
-        { "title": "Anthropic: Effective Context Engineering for AI Agents", "url": "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents" }
-      ]
-    },
-    {
-      "id": "progressive-disclosure",
-      "parent_id": "context-eng",
-      "kind": "quest",
-      "status": "todo",
-      "title": "渐进式披露",
-      "question": "为什么按需分层暴露工具说明、技能和文档通常比一次性灌入完整规范更稳健？索引设计不良时，渐进式披露会在哪一步失效？",
-      "refs": [
-        { "title": "Anthropic: Equipping Agents for the Real World with Agent Skills", "url": "https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills" }
-      ]
-    },
-    {
-      "id": "subagent-isolation",
-      "parent_id": "context-eng",
-      "kind": "quest",
-      "status": "todo",
-      "title": "子 Agent 上下文隔离",
-      "question": "为什么把探索或子任务隔离到独立上下文的子 Agent 能提升主循环信噪比？当子任务与主任务强耦合时，隔离为什么反而导致上下文断层失效？",
-      "refs": [
-        { "title": "Anthropic: Multi-Agent Research System", "url": "https://www.anthropic.com/engineering/multi-agent-research-system" }
+        {
+          "title": "Stanford CS329Z Agentic Systems (L06 Agent Design Patterns & Scaffolds)",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture06.pdf"
+        },
+        {
+          "title": "Harvard CS2680 Agent Memory and Reliability",
+          "url": "https://cs2680.seas.harvard.edu/slides/6_agent_design_3.pdf"
+        }
       ]
     },
     {
       "id": "memory-rag",
       "parent_id": "root",
       "kind": "domain",
+      "title": "Agent 长期记忆与世界状态",
+      "question": "为什么长期记忆的难点不在多存原文，而在维护主题、实体与原始证据之间的关联？索引、归并、纠错与跨系统共享各自会在哪里失效？",
       "status": "split",
-      "title": "记忆与检索",
-      "question": "为什么外部记忆与检索系统不能只靠单一向量搜索？写入整合、BM25、HNSW、RRF 与多跳检索各自补足什么失效模式？",
+      "order_index": 1,
       "refs": [
-        { "title": "Lewis et al. (2020) Retrieval-Augmented Generation", "url": "https://arxiv.org/abs/2005.11401" }
+        {
+          "title": "Stanford CS329Z L07 Agent Memory Architectures",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture07.pdf"
+        }
       ]
     },
     {
-      "id": "agent-memory-arch",
-      "parent_id": "memory-rag",
-      "kind": "quest",
-      "status": "todo",
-      "title": "Agent 长期记忆架构",
-      "question": "为什么 Agent 的长期记忆需要拆成写入、组织、读取与维护四块？为什么说脱离读取场景设计的写入机制必然在规模增长后失效？",
-      "refs": [
-        { "title": "Park et al. (2023) Generative Agents: Interactive Simulacra of Human Behavior", "url": "https://arxiv.org/abs/2304.03442" },
-        { "title": "Packer et al. (2023) MemGPT: Towards LLMs as Operating Systems", "url": "https://arxiv.org/abs/2310.08560" }
-      ]
-    },
-    {
-      "id": "bm25-saturation",
-      "parent_id": "memory-rag",
-      "kind": "quest",
-      "status": "todo",
-      "title": "BM25 词频饱和与长度归一化",
-      "question": "为什么 BM25 要引入词频饱和参数 k1 和长度归一化 b？相比朴素 TF-IDF 避免了什么失效，在语义改写查询下又为什么会失效？",
-      "refs": [
-        { "title": "Robertson & Zaragoza (2009) The Probabilistic Relevance Framework: BM25 and Beyond", "url": "https://www.staff.city.ac.uk/~sbrp622/papers/foundations_bm25_review.pdf" }
-      ]
-    },
-    {
-      "id": "hnsw-navigable",
-      "parent_id": "memory-rag",
-      "kind": "quest",
-      "status": "todo",
-      "title": "HNSW 分层导航小世界图",
-      "question": "为什么 HNSW 按指数衰减概率分层建图就能在高维空间实现近似对数级检索？在频繁删除或强过滤条件下，HNSW 为什么会出现召回退化？",
-      "refs": [
-        { "title": "Malkov & Yashunin (2018) Efficient and Robust Approximate Nearest Neighbor Search Using HNSW Graphs", "url": "https://arxiv.org/abs/1603.09320" }
-      ]
-    },
-    {
-      "id": "rrf-fusion",
-      "parent_id": "memory-rag",
-      "kind": "quest",
-      "status": "todo",
-      "title": "RRF 排名倒数融合",
-      "question": "为什么混合检索中 RRF 丢弃原始分数只用 1/(k + rank) 融合？当一路检索器整体质量远低于另一路时，无权重 RRF 为什么会失效？",
-      "refs": [
-        { "title": "Cormack et al. (2009) Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods", "url": "https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf" }
-      ]
-    },
-    {
-      "id": "multihop-rag",
-      "parent_id": "memory-rag",
-      "kind": "quest",
-      "status": "todo",
-      "title": "多跳检索",
-      "question": "为什么需要桥接实体的多跳问题不能靠单次向量相似度解决？误差为什么会随跳数级联放大，何时多跳反而比少跳更差？",
-      "refs": [
-        { "title": "Trivedi et al. (2022) Interleaving Retrieval with Chain-of-Thought Reasoning for Knowledge-Intensive Multi-Step Questions", "url": "https://arxiv.org/abs/2212.10509" }
-      ]
-    },
-    {
-      "id": "tools-multiagent",
+      "id": "agent-loop",
       "parent_id": "root",
       "kind": "domain",
+      "title": "Agent Harness 运行机制",
+      "question": "为什么真实的 Code Agent 和 Coordinator 要把介入、压缩、容错、调度和副作用控制做成显式机制？这些机制各自在什么条件下失效？",
       "status": "split",
-      "title": "工具与多 Agent 协作",
-      "question": "为什么工具规模扩大与多 Agent 协作后，系统吞吐和可靠性往往不升反降？路由、容错、编排与投票各自的边界在哪里？",
+      "order_index": 2,
       "refs": [
-        { "title": "Anthropic: Multi-Agent Research System", "url": "https://www.anthropic.com/engineering/multi-agent-research-system" }
-      ]
-    },
-    {
-      "id": "tool-routing",
-      "parent_id": "tools-multiagent",
-      "kind": "quest",
-      "status": "todo",
-      "title": "工具路由与大规模工具选择",
-      "question": "为什么工具数量从几个涨到几十个时，单步工具选择与参数填充准确率会明显下降？分层路由在工具边界模糊时为什么也会失效？",
-      "refs": [
-        { "title": "Anthropic: Writing Effective Tools for Agents", "url": "https://www.anthropic.com/engineering/writing-tools-for-agents" }
-      ]
-    },
-    {
-      "id": "tool-error-recovery",
-      "parent_id": "tools-multiagent",
-      "kind": "quest",
-      "status": "todo",
-      "title": "工具错误恢复机制",
-      "question": "面对工具失败或部分副作用，为什么不能一律重试？在非幂等操作下，盲目重试或回滚会在什么条件下破坏环境一致性？",
-      "refs": [
-        { "title": "Anthropic: Building Effective Agents", "url": "https://www.anthropic.com/engineering/building-effective-agents" }
-      ]
-    },
-    {
-      "id": "orchestrator-worker",
-      "parent_id": "tools-multiagent",
-      "kind": "quest",
-      "status": "todo",
-      "title": "Orchestrator-Worker 协作",
-      "question": "为什么 Orchestrator-Worker 比自由群聊式多 Agent 更容易收敛且成本可控？当任务难以静态分解或协调者成为信息瓶颈时为什么会失效？",
-      "refs": [
-        { "title": "Anthropic: Multi-Agent Research System", "url": "https://www.anthropic.com/engineering/multi-agent-research-system" }
-      ]
-    },
-    {
-      "id": "debate-vs-voting",
-      "parent_id": "tools-multiagent",
-      "kind": "quest",
-      "status": "todo",
-      "title": "多 Agent 辩论与独立投票",
-      "question": "为什么多 Agent 辩论有时能纠错，有时却因从众偏差把正确意见洗成错误？它和独立多数投票各自在什么误差结构下失效？",
-      "refs": [
-        { "title": "Du et al. (2023) Improving Factuality and Reasoning in Language Models through Multiagent Debate", "url": "https://arxiv.org/abs/2305.14325" },
-        { "title": "Smit et al. (2024) Should We Be Going MAD? A Look at Multi-Agent Debate Strategies", "url": "https://arxiv.org/abs/2311.17371" }
-      ]
-    },
-    {
-      "id": "test-time-compute",
-      "parent_id": "root",
-      "kind": "domain",
-      "status": "split",
-      "title": "测试时计算与验证",
-      "question": "为什么把算力从训练期挪到推理期能换来准确率跃升？Self-consistency、Best-of-N 与 Verifier 各自的收益上限受什么假设制约？",
-      "refs": [
-        { "title": "Snell et al. (2024) Scaling LLM Test-Time Compute Optimally", "url": "https://arxiv.org/abs/2408.03314" }
-      ]
-    },
-    {
-      "id": "self-consistency",
-      "parent_id": "test-time-compute",
-      "kind": "quest",
-      "status": "todo",
-      "title": "Self-consistency 多数投票",
-      "question": "为什么 Self-consistency 的多数投票能提升准确率？在什么假设被破坏时，采样越多反而越稳定地答错？",
-      "refs": [
-        { "title": "Wang et al. (2022) Self-Consistency Improves Chain of Thought Reasoning in Language Models", "url": "https://arxiv.org/abs/2203.11171" }
-      ]
-    },
-    {
-      "id": "best-of-n-verifier",
-      "parent_id": "test-time-compute",
-      "kind": "quest",
-      "status": "todo",
-      "title": "Best-of-N 与 Verifier",
-      "question": "为什么 Best-of-N 搭配 Verifier 常强于贪心解码？当 Verifier 存在打分噪声或可被投机利用时，增大 N 为什么反而降低真实质量？",
-      "refs": [
-        { "title": "Cobbe et al. (2021) Training Verifiers to Solve Math Word Problems", "url": "https://arxiv.org/abs/2110.14168" },
-        { "title": "Gao et al. (2022) Scaling Laws for Reward Model Overoptimization", "url": "https://arxiv.org/abs/2210.10760" }
+        {
+          "title": "CMU 11-768 Orchestration and Monitoring",
+          "url": "https://www.cmu-agents.com/slides/lecture-15-orchestration-and-monitoring.pdf"
+        }
       ]
     },
     {
       "id": "eval-pref",
       "parent_id": "root",
       "kind": "domain",
+      "title": "评测与 Harness 实验",
+      "question": "为什么没有可靠评测和归因的迭代会变成盲改？LLM-as-Judge、下游指标、实验流程与自动优化各自会在哪里测歪？",
       "status": "split",
-      "title": "评测与偏好",
-      "question": "为什么缺乏可靠评测的 Agent 迭代会退化为盲改？LLM-as-Judge 校准、Bradley–Terry 与轨迹评测各自会遭遇什么测量失真？",
+      "order_index": 3,
       "refs": [
-        { "title": "Zheng et al. (2023) Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena", "url": "https://arxiv.org/abs/2306.05685" }
+        {
+          "title": "Stanford CS329Z L10 Terminal-Bench & Harness Evaluation",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture10.pdf"
+        }
+      ]
+    },
+    {
+      "id": "self-alias-resolution",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "title": "实体消歧与别名归并",
+      "question": "在多轮交互与长期记忆中，为什么实体消歧和别名归并不能只靠名字相似度？结合上下文、多模态信号与不可变实体主键判断时，错误合并与漏合并分别会怎样污染下游？怎样做到「稳定归并、用户纠错一次即可全局生效」？",
+      "status": "todo",
+      "order_index": 1,
+      "refs": [
+        {
+          "title": "BeliefGraph 冲突检测与消解",
+          "url": "https://arxiv.org/abs/2612.36217"
+        },
+        {
+          "title": "Stanford CS224V Agent Context Management",
+          "url": "https://web.stanford.edu/class/cs224v/lectures_2026/I-context.pdf"
+        }
+      ]
+    },
+    {
+      "id": "progressive-disclosure",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "title": "世界状态作为渐进披露索引",
+      "question": "为什么 World State 适合作为放进 prompt 的浓缩索引目录，让下游按需回查原始记录，而不是直接替代原文？当索引丢失「相似事件之间的区分信息」时，下游会在哪类任务上失效？",
+      "status": "todo",
+      "order_index": 2,
+      "refs": [
+        {
+          "title": "Towards Everyday Egocentric Assistants",
+          "url": "https://arxiv.org/abs/2612.32646"
+        },
+        {
+          "title": "Harvard CS2680 How Claude Code Works",
+          "url": "https://cs2680.seas.harvard.edu/slides/2_agent_use_1.pdf"
+        }
+      ]
+    },
+    {
+      "id": "dreaming-conflict",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "title": "Dreaming 离线归并与冲突消解",
+      "question": "为什么离线 Dreaming 能治理记忆锚点膨胀，却可能悄悄覆盖仍然正确的旧判断？按时间取最新、按用户确认优先、保留冲突等用户决定，这三种规则各在什么条件下失效？",
+      "status": "todo",
+      "order_index": 3,
+      "refs": [
+        {
+          "title": "BeliefGraph 冲突检测与消解",
+          "url": "https://arxiv.org/abs/2612.36217"
+        },
+        {
+          "title": "Entire 的 Dreaming",
+          "url": "https://entire.com/blog/introducing-dreaming-self-improving-agent-memory-for-any-coding-agent"
+        },
+        {
+          "title": "Harvard CS2680 Agent Memory and Reliability",
+          "url": "https://cs2680.seas.harvard.edu/slides/6_agent_design_3.pdf"
+        },
+        {
+          "title": "CMU 11-768 Memory and Skills",
+          "url": "https://www.cmu-agents.com/slides/lecture-04-memory-and-skills.pdf"
+        }
+      ]
+    },
+    {
+      "id": "agent-memory-arch",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "title": "快慢记忆分层与读写边界",
+      "question": "为什么稳定的长期画像与高频变化的短期状态不能用同一频率更新？频繁改写长期记忆会带来什么漂移？下游按需加载 user memory 和 agent memory 时，为什么长期画像常常在结果中几乎不起作用？",
+      "status": "todo",
+      "order_index": 4,
+      "refs": [
+        {
+          "title": "Harvard CS2680 Agent Memory and Reliability",
+          "url": "https://cs2680.seas.harvard.edu/slides/6_agent_design_3.pdf"
+        },
+        {
+          "title": "Stanford CS329Z L07 Agent Memory Architectures",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture07.pdf"
+        }
+      ]
+    },
+    {
+      "id": "anchor-evidence",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "title": "语义锚点与证据分层维护",
+      "question": "为什么要把跨时间的语义锚点（实体图、事件图）与只追加的原始 evidence 分开？长时间流式更新为什么会让锚点膨胀？周期性 Dreaming 治理又会在什么情况下把不同事件错误合并？",
+      "status": "todo",
+      "order_index": 5,
+      "refs": [
+        {
+          "title": "CS329Z Lec7 Agent Memory",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture07.pdf"
+        },
+        {
+          "title": "Harvard CS2680 Agent Memory and Reliability",
+          "url": "https://cs2680.seas.harvard.edu/slides/6_agent_design_3.pdf"
+        },
+        {
+          "title": "Stanford CS224V Agent Context Management",
+          "url": "https://web.stanford.edu/class/cs224v/lectures_2026/I-context.pdf"
+        }
+      ]
+    },
+    {
+      "id": "user-correction-loop",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "title": "用户纠错与记忆回流",
+      "question": "为什么当系统拿不到全部隐性信息时，交互纠错是补全 World State 的关键途径？一次纠错怎样传播到同一实体的所有关联项，又不把模型的推断混写成用户确认过的真值？",
+      "status": "todo",
+      "order_index": 6,
+      "refs": [
+        {
+          "title": "Learning Personalized Agents from Human Feedback",
+          "url": "https://arxiv.org/abs/2602.16173"
+        },
+        {
+          "title": "Stanford CS329X Building Full-Stack HAI Systems",
+          "url": "https://web.stanford.edu/class/cs329x/slides/2627/Lecture8_building_full_stack_hai_systems.pdf"
+        },
+        {
+          "title": "Harvard CS2680 How Claude Code Works",
+          "url": "https://cs2680.seas.harvard.edu/slides/2_agent_use_1.pdf"
+        }
+      ]
+    },
+    {
+      "id": "memory-privacy-sharing",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "title": "长期记忆的权限与跨系统共享",
+      "question": "为什么个人长期记忆在跨多个下游模块或与另一套 Agent 系统共享时，原有的权限和隐私边界容易失效？哪些信息应做本地隔离，系统发现被污染的记忆后又该如何隔离与回滚？",
+      "status": "todo",
+      "order_index": 7,
+      "refs": [
+        {
+          "title": "Stanford CS329Z L19 Proactive Agents",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture19.pdf"
+        },
+        {
+          "title": "Stanford CS329Z L17 Agent Safety & Guardrails",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture17.pdf"
+        }
+      ]
+    },
+    {
+      "id": "rlm-memory-read",
+      "parent_id": "memory-rag",
+      "kind": "quest",
+      "title": "RLM 式按需读原文",
+      "question": "为什么把超长历史放进外部环境、让模型写代码拆分并递归调用子模型（RLM），能突破上下文窗口限制？在目标固定的常规抽取链路里，它为什么容易退化成廉价过滤器？它在哪类开放式分析问题上才真正有优势？",
+      "status": "todo",
+      "order_index": 8,
+      "refs": [
+        {
+          "title": "Recursive Language Models",
+          "url": "https://arxiv.org/abs/2512.24601"
+        },
+        {
+          "title": "CMU 11-768 Planning and Task Decomposition",
+          "url": "https://www.cmu-agents.com/slides/lecture-05-planning.pdf"
+        }
+      ]
+    },
+    {
+      "id": "codex-code-agent",
+      "parent_id": "agent-loop",
+      "kind": "quest",
+      "title": "Code Agent 的中途介入（Steer）机制",
+      "question": "Codex 等 Code Agent 的中途介入（steer）机制是如何实现的？在工具执行循环与流式生成中途注入用户指令，与直接中断重启相比解决了什么痛点？",
+      "status": "todo",
+      "order_index": 1,
+      "refs": [
+        {
+          "title": "OpenAI Codex CLI Architecture",
+          "url": "https://github.com/openai/codex"
+        }
+      ]
+    },
+    {
+      "id": "context-compression",
+      "parent_id": "agent-loop",
+      "kind": "quest",
+      "title": "Compaction 压缩与可恢复性",
+      "question": "为什么上下文压缩的上限取决于压缩后能否找回原文，而不是摘要写得多好？Codex 保留用户原文、按 ID 回查历史，Claude Code 分层清理并保住 prompt cache，这些做法分别防的是哪种「摘要自洽但已经跑偏」的失败？",
+      "status": "todo",
+      "order_index": 2,
+      "refs": [
+        {
+          "title": "Context Engineering：拆解 Codex 与 Claude Code Compaction",
+          "url": "https://x.com/FishWoWaterA/status/2137102686830899375"
+        },
+        {
+          "title": "Designing Developer Tools for Reliable Use After Context Compaction",
+          "url": "https://huggingface.co/blog/phranzia/designing-developer-tools-for-context-compaction"
+        },
+        {
+          "title": "Stanford CS329Z L06 Agent Design Patterns & Scaffolds",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture06.pdf"
+        },
+        {
+          "title": "Stanford CS224V Agent Context Management",
+          "url": "https://web.stanford.edu/class/cs224v/lectures_2026/I-context.pdf"
+        }
+      ]
+    },
+    {
+      "id": "tool-error-recovery",
+      "parent_id": "agent-loop",
+      "kind": "quest",
+      "title": "工具错误恢复与幂等边界",
+      "question": "面对工具失败或部分副作用，为什么不能一律重试？checkpoint、重试策略和回滚分别在什么机制下恢复执行？在非幂等操作下，盲目重试或回滚会在什么条件下破坏环境一致性？",
+      "status": "todo",
+      "order_index": 3,
+      "refs": [
+        {
+          "title": "CMU 11-768 Orchestration and Monitoring",
+          "url": "https://www.cmu-agents.com/slides/lecture-15-orchestration-and-monitoring.pdf"
+        },
+        {
+          "title": "Harvard CS2680 Agent Memory and Reliability",
+          "url": "https://cs2680.seas.harvard.edu/slides/6_agent_design_3.pdf"
+        }
+      ]
+    },
+    {
+      "id": "subagent-isolation",
+      "parent_id": "agent-loop",
+      "kind": "quest",
+      "title": "Coordinator 调度与记忆写入",
+      "question": "为什么 Claude Project 让用户只和 Coordinator 对话，并规定只有「需要你」「已完成」「失败且救不回来」时才汇报？Project Memory 为什么只记「换一个新 Agent 还得重新问用户」的内容？并发写入冲突为什么交给存储层检测、交给模型做语义合并？",
+      "status": "todo",
+      "order_index": 4,
+      "refs": [
+        {
+          "title": "Claude Project: Harness 设计的巅峰",
+          "url": "https://ludamn.com/writing/claude-project-harness/"
+        },
+        {
+          "title": "Claude Code Projects 文档",
+          "url": "https://code.claude.com/docs/en/claude-projects.md"
+        },
+        {
+          "title": "Stanford CS329Z L08 Multi-Agent Systems",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture08.pdf"
+        }
+      ]
+    },
+    {
+      "id": "algebraic-effects",
+      "parent_id": "agent-loop",
+      "kind": "quest",
+      "title": "工具副作用的执行前静态检查",
+      "question": "为什么把工具调用当黑盒、只靠沙箱兜底，就无法在执行前判断哪些操作能并行、重排或会产生写副作用？把动作表示成带副作用标注的计划后，静态检查能覆盖到哪里，又在哪里必须退回操作系统沙箱？",
+      "status": "todo",
+      "order_index": 5,
+      "refs": [
+        {
+          "title": "Introduction to Algebraic Agent",
+          "url": "https://x.com/Elder24601/status/2137174424906588369"
+        },
+        {
+          "title": "Stanford CS329Z L17 Agent Safety & Guardrails",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture17.pdf"
+        },
+        {
+          "title": "CMU 11-768 Agent Safety",
+          "url": "https://www.cmu-agents.com/slides/lecture-13-agent-safety.pdf"
+        }
       ]
     },
     {
       "id": "llm-judge-calibration",
       "parent_id": "eval-pref",
       "kind": "quest",
+      "title": "LLM-as-Judge 校准与输入边界",
+      "question": "为什么 LLM-as-Judge 看到的证据窗口和 prompt 口径会直接改变打分结论？多个模型一起打分时，为什么错误相关会让投票的收益远低于预期？怎样结合人工复核校准 judge 偏差？",
       "status": "todo",
-      "title": "LLM-as-Judge 偏差与校准",
-      "question": "为什么 LLM-as-Judge 会出现位置、长度和自我偏好偏差？什么时候简单的交换顺序平均仍然无法消除系统误差？",
+      "order_index": 1,
       "refs": [
-        { "title": "Zheng et al. (2023) Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena", "url": "https://arxiv.org/abs/2306.05685" },
-        { "title": "Angelopoulos et al. (2023) Prediction-Powered Inference", "url": "https://arxiv.org/abs/2301.09633" }
-      ]
-    },
-    {
-      "id": "bradley-terry",
-      "parent_id": "eval-pref",
-      "kind": "quest",
-      "status": "todo",
-      "title": "Bradley–Terry 偏好建模",
-      "question": "为什么 Bradley–Terry 模型能把成对比较压缩成一维全局强度分？当真实偏好存在环状不可传递性或样本图不连通时，它为什么失效？",
-      "refs": [
-        { "title": "Bradley & Terry (1952) Rank Analysis of Incomplete Block Designs", "url": "https://www.jstor.org/stable/2334029" },
-        { "title": "Chiang et al. (2024) Chatbot Arena: An Open Platform for Evaluating LLMs", "url": "https://arxiv.org/abs/2403.04132" }
+        {
+          "title": "Nine Judges, Two Effective Votes",
+          "url": "https://arxiv.org/abs/2605.29800"
+        },
+        {
+          "title": "Stanford CS329Z L15 LLM-as-Judge & Evaluation Infrastructure",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture15.pdf"
+        }
       ]
     },
     {
       "id": "trajectory-eval",
       "parent_id": "eval-pref",
       "kind": "quest",
+      "title": "下游任务驱动的记忆评测",
+      "question": "为什么评估长期记忆时常常直接看下游任务有没有变好，而不是只单独评估记忆索引？这种端到端做法什么时候会掩盖索引本身的错误？怎样区分单样本上的偶然提升与跨场景可泛化的提升？",
       "status": "todo",
-      "title": "Agent 轨迹评测",
-      "question": "为什么多步 Agent 只评最终结果会掩盖过程风险？如果把中间轨迹规则写得过死，又为什么会因 Goodhart 效应误杀合理新解法？",
+      "order_index": 2,
       "refs": [
-        { "title": "Anthropic: Demystifying Evals for AI Agents", "url": "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents" }
+        {
+          "title": "LongMemEval-V2",
+          "url": "https://arxiv.org/abs/2605.12493"
+        },
+        {
+          "title": "Towards Everyday Egocentric Assistants",
+          "url": "https://arxiv.org/abs/2612.32646"
+        },
+        {
+          "title": "Stanford CS329Z L07 Agent Memory Architectures",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture07.pdf"
+        },
+        {
+          "title": "Harvard CS2680 Agent Memory and Reliability",
+          "url": "https://cs2680.seas.harvard.edu/slides/6_agent_design_3.pdf"
+        }
       ]
     },
     {
-      "id": "theory",
-      "parent_id": "root",
-      "kind": "domain",
-      "status": "split",
-      "title": "理论基础",
-      "question": "为什么信息论、贝叶斯推断、Bandit、搜索算法与博弈论能为看似零散的 Agent 技巧提供统一的分析框架？直接套用经典假设时会在哪失效？",
-      "refs": [
-        { "title": "Cover & Thomas: Elements of Information Theory", "url": "https://www.wiley.com/en-us/Elements+of+Information+Theory%2C+2nd+Edition-p-9780471241959" }
-      ]
-    },
-    {
-      "id": "info-bottleneck",
-      "parent_id": "theory",
+      "id": "harness-experiment-loop",
+      "parent_id": "eval-pref",
       "kind": "quest",
+      "title": "Harness 实验流程与失败归因",
+      "question": "为什么 harness 实验要先定死指标和质量门槛，在小批诊断用例上迭代，收敛后再上全量和 held-out 集？只拿到一个均分时，为什么很难判断该改哪里？怎样把结果变成能定位到具体步骤和样本类型的失败归因？",
       "status": "todo",
-      "title": "信息论与信息瓶颈",
-      "question": "为什么信息瓶颈目标 min I(X;T) - β I(T;Y) 能刻画压缩与预测的帕累托前沿？当 β 过小或过大时，表示 T 分别会出现什么退化失效？",
+      "order_index": 3,
       "refs": [
-        { "title": "Tishby et al. (2000) The Information Bottleneck Method", "url": "https://arxiv.org/abs/physics/0004057" }
+        {
+          "title": "MiniMax Code: Harness Engineering for Agent Efficiency",
+          "url": "https://arxiv.org/abs/2612.13801"
+        },
+        {
+          "title": "Stanford CS329Z L10 Terminal-Bench & Harness Evaluation",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture10.pdf"
+        },
+        {
+          "title": "CMU 11-768 Orchestration and Monitoring",
+          "url": "https://www.cmu-agents.com/slides/lecture-15-orchestration-and-monitoring.pdf"
+        }
       ]
     },
     {
-      "id": "bayesian-updating",
-      "parent_id": "theory",
+      "id": "text-gradient-optimization",
+      "parent_id": "eval-pref",
       "kind": "quest",
+      "title": "自动优化与工作流的「文本梯度」",
+      "question": "为什么 MIPROv2、GEPA、TextGrad 这类方法能把评测失败转成 prompt 或 workflow 的修改方向？当评分器有漏洞、或只在一个 harness 上优化时，它们会怎样过拟合？",
       "status": "todo",
-      "title": "贝叶斯推断与信念更新",
-      "question": "为什么贝叶斯更新能定量衡量多轮交互中新观测的信息增益？当似然模型误设或先验把真值赋零概率时，为什么再多证据也无法修正？",
+      "order_index": 4,
       "refs": [
-        { "title": "MacKay: Information Theory, Inference, and Learning Algorithms", "url": "https://www.inference.org.uk/itprnn/book.html" }
-      ]
-    },
-    {
-      "id": "bandit-explore-exploit",
-      "parent_id": "theory",
-      "kind": "quest",
-      "status": "todo",
-      "title": "Bandit 与探索利用权衡",
-      "question": "为什么 UCB 与 Thompson Sampling 能在探索与利用之间取得对数级遗憾？在非平稳环境或动作空间连续组合时，经典 Bandit 为什么失效？",
-      "refs": [
-        { "title": "Lattimore & Szepesvári: Bandit Algorithms", "url": "https://tor-lattimore.com/downloads/book/book.pdf" }
-      ]
-    },
-    {
-      "id": "search-mcts-astar",
-      "parent_id": "theory",
-      "kind": "quest",
-      "status": "todo",
-      "title": "搜索算法：A* 与 MCTS",
-      "question": "为什么 A* 需要可采纳启发式而大模型推理更常改用 MCTS 变体？当 Rollout 或价值网络存在系统偏差时，UCT 搜索为什么会陷入次优分支？",
-      "refs": [
-        { "title": "Browne et al. (2012) A Survey of Monte Carlo Tree Search Methods", "url": "https://ieeexplore.ieee.org/document/6145622" }
-      ]
-    },
-    {
-      "id": "game-theory-basics",
-      "parent_id": "theory",
-      "kind": "quest",
-      "status": "todo",
-      "title": "博弈论与多 Agent 激励",
-      "question": "为什么多个各自理性的 Agent 合作时仍会出现搭便车或信息隐瞒的纳什均衡？在什么条件下机制设计也无法同时满足激励相容与效率最优？",
-      "refs": [
-        { "title": "Nisan et al.: Algorithmic Game Theory", "url": "https://www.cambridge.org/core/books/algorithmic-game-theory/00547169F6948470007C19A2F8B41F97" }
+        {
+          "title": "Stanford CS329Z L09 Optimization",
+          "url": "https://web.stanford.edu/class/cs329z/slides/lecture09.pdf"
+        }
       ]
     }
   ]

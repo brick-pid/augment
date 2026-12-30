@@ -260,7 +260,7 @@ def test_cli_study_and_api_persist_notes_editor(tmp_path: Path, monkeypatch: pyt
     assert json.loads(r0.output)["notes_editor"] == "auto"
 
     # Setting via `augment study --editor emacs` persists in DB
-    r1 = runner.invoke(app, ["study", "react-vs-cot", "--editor", "emacs", "--no-herdr", "--json"])
+    r1 = runner.invoke(app, ["study", "self-alias-resolution", "--editor", "emacs", "--no-herdr", "--json"])
     assert r1.exit_code == 0, r1.output
     assert json.loads(r1.output)["notes_editor"] == "emacs"
 

@@ -35,28 +35,28 @@ def test_seed_strictness_and_all_todo_with_refs(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="JSON"):
             ensure_seeded(db, seed_path=bad_seed)
 
-    # Valid built-in seed loads 33 quests: 8 container nodes (goal + 7 domains) are `split`, 25 leaf quests are `todo`
+    # Valid built-in seed loads 21 quests: 4 container nodes (goal + 3 domains) are `split`, 17 leaf quests are `todo`
     with AugmentDB(home=tmp_path / "ok") as db:
         count = ensure_seeded(db)
-        assert count == 33
+        assert count == 21
         assert ensure_seeded(db) == 0
 
         quests = db.list_quests()
         containers = [q for q in quests if q.kind in {QuestKind.GOAL, QuestKind.DOMAIN}]
         leaves = [q for q in quests if q.kind == QuestKind.QUEST]
-        assert len(containers) == 8
-        assert len(leaves) == 25
+        assert len(containers) == 4
+        assert len(leaves) == 17
         assert all(q.status == QuestStatus.SPLIT for q in containers)
         assert all(q.status == QuestStatus.TODO for q in leaves)
         assert all(len(q.refs) >= 1 for q in quests)
         assert len(db.list_cards()) == 0
 
         snap = json.loads(ui_state_path(tmp_path / "ok").read_text(encoding="utf-8"))
-        assert snap["stats"]["total_quests"] == 33
-        assert snap["stats"]["split_quests"] == 8
-        assert snap["stats"]["todo_quests"] == 25
+        assert snap["stats"]["total_quests"] == 21
+        assert snap["stats"]["split_quests"] == 4
+        assert snap["stats"]["todo_quests"] == 17
         assert snap["stats"]["total_cards"] == 0
-        assert snap["today_recommended_quest_id"] == "react-vs-cot"
+        assert snap["today_recommended_quest_id"] == "self-alias-resolution"
 
 
 def test_slug_id_generation(tmp_path: Path) -> None:
@@ -102,7 +102,7 @@ def test_workflow_constraints_split_pass_merge_park_resume(tmp_path: Path) -> No
             db,
             question="Self-consistency 为什么在偏差下失效？",
             title="SC Bias Analysis",
-            parent_ref="test-time-compute",
+            parent_ref="eval-pref",
         )
         assert parent.id == "sc-bias-analysis"
 
@@ -169,7 +169,7 @@ def test_workflow_constraints_split_pass_merge_park_resume(tmp_path: Path) -> No
         assert merged.status == QuestStatus.DONE
 
         # Park & resume on another leaf quest
-        leaf = db.get_quest("bm25-saturation")
+        leaf = db.get_quest("dreaming-conflict")
         assert leaf is not None
         workflow.prepare_study(db, leaf.id)
         parked = workflow.park_quest(db, leaf.id)
@@ -182,25 +182,25 @@ def test_card_quality_gate_rework_and_study_duration(tmp_path: Path) -> None:
     t0 = datetime(2026, 12, 30, 10, 0, 0, tzinfo=timezone.utc)
     with AugmentDB(home=tmp_path) as db:
         ensure_seeded(db)
-        q = workflow.prepare_study(db, "info-bottleneck", now=t0)
+        q = workflow.prepare_study(db, "rlm-memory-read", now=t0)
 
         # Reject 0 question marks
         with pytest.raises(ValueError, match="1 个问号"):
-            workflow.add_card(db, q.id, card_type=CardType.IDEA, question="描述 IB 的 β 参数", answer="压缩变弱")
+            workflow.add_card(db, q.id, card_type=CardType.IDEA, question="描述 RLM 的递归机制", answer="拆分外置历史")
         # Reject 2 question marks
         with pytest.raises(ValueError, match="1 个问号"):
-            workflow.add_card(db, q.id, card_type=CardType.IDEA, question="β 增大怎么样？减小又怎么样？", answer="压缩变弱")
+            workflow.add_card(db, q.id, card_type=CardType.IDEA, question="RLM 怎么拆？何时退化？", answer="固定目标容易退化")
         # Reject >120 char answer
         with pytest.raises(ValueError, match="120"):
-            workflow.add_card(db, q.id, card_type=CardType.IDEA, question="β 增大时 T 偏向什么？", answer="字" * 121)
+            workflow.add_card(db, q.id, card_type=CardType.IDEA, question="RLM 何时容易退化？", answer="字" * 121)
 
         # Valid card succeeds and does NOT introduce a 'mastered' status
         card, refreshed_q = workflow.add_card(
             db,
             q.id,
             card_type=CardType.IDEA,
-            question="IB 目标 min I(X;T) - β I(T;Y) 中，β 增大时 T 更偏向什么？",
-            answer="保留更多关于 Y 的信息，压缩变弱。",
+            question="RLM 把长历史放进外部环境后，为什么在固定每日出卡链路里容易退化？",
+            answer="目标固定时无需动态探索，容易退化成廉价小模型过滤器。",
         )
         assert refreshed_q.status == QuestStatus.ACTIVE
 
@@ -212,12 +212,12 @@ def test_card_quality_gate_rework_and_study_duration(tmp_path: Path) -> None:
         c_after_2, _ = workflow.review_card(db, card.id, 1, now=t0 + timedelta(minutes=2))
         assert c_after_2.consecutive_again == 2
         state = db.build_ui_state(now=t0 + timedelta(minutes=2))
-        ib_node = next(n for n in state.quests if n.id == "info-bottleneck")
-        assert ib_node.needs_rework is True
-        assert card.id in ib_node.rework_card_ids
+        rlm_node = next(n for n in state.quests if n.id == "rlm-memory-read")
+        assert rlm_node.needs_rework is True
+        assert card.id in rlm_node.rework_card_ids
 
         # Coach opening prompt prioritizes rework card
-        rework_prompt = build_opening_prompt(db, db.get_quest("info-bottleneck"))  # type: ignore[arg-type]
+        rework_prompt = build_opening_prompt(db, db.get_quest("rlm-memory-read"))  # type: ignore[arg-type]
         assert "回炉" in rework_prompt and card.id in rework_prompt
 
         # Rating Good resets rework flag
@@ -225,18 +225,18 @@ def test_card_quality_gate_rework_and_study_duration(tmp_path: Path) -> None:
         assert c_after_3.consecutive_again == 0
 
         # Study duration >= 30 min triggers split nudge in Coach instructions & opening prompt
-        workflow.prepare_study(db, "bm25-saturation", now=t0 + timedelta(minutes=35))
-        ib_flushed = db.get_quest("info-bottleneck")
-        assert ib_flushed is not None
-        assert ib_flushed.study_seconds >= 35 * 60
-        instructions = render_coach_instructions(db, ib_flushed)
+        workflow.prepare_study(db, "dreaming-conflict", now=t0 + timedelta(minutes=35))
+        rlm_flushed = db.get_quest("rlm-memory-read")
+        assert rlm_flushed is not None
+        assert rlm_flushed.study_seconds >= 35 * 60
+        instructions = render_coach_instructions(db, rlm_flushed)
         assert "35 分钟" in instructions and "拆" in instructions
-        opening_30 = build_opening_prompt(db, ib_flushed)
+        opening_30 = build_opening_prompt(db, rlm_flushed)
         assert "35 分钟" in opening_30 and "拆" in opening_30
 
         # Workspace quest.md includes refs
-        qdir = ensure_quest_workspace(db, "info-bottleneck")
-        assert "Tishby" in (qdir / "quest.md").read_text(encoding="utf-8")
+        qdir = ensure_quest_workspace(db, "rlm-memory-read")
+        assert "Recursive Language Models" in (qdir / "quest.md").read_text(encoding="utf-8")
 
 
 def test_coach_instructions_enforce_confirm_and_readonly_notes(tmp_path: Path) -> None:
@@ -244,7 +244,7 @@ def test_coach_instructions_enforce_confirm_and_readonly_notes(tmp_path: Path) -
 
     with AugmentDB(home=tmp_path) as db:
         ensure_seeded(db)
-        q = db.get_quest("react-vs-cot")
+        q = db.get_quest("self-alias-resolution")
         assert q is not None
         instructions = render_coach_instructions(db, q)
         assert "augment _coach" in instructions
@@ -262,7 +262,7 @@ def test_coach_instructions_enforce_confirm_and_readonly_notes(tmp_path: Path) -
 def test_complete_quest_from_notes_and_extract_conclusion(tmp_path: Path) -> None:
     with AugmentDB(home=tmp_path) as db:
         ensure_seeded(db)
-        q = workflow.prepare_study(db, "react-vs-cot")
+        q = workflow.prepare_study(db, "self-alias-resolution")
         notes_path = tmp_path / "quests" / q.id / "notes.md"
 
         # Blank template produces a clean fallback conclusion
@@ -271,7 +271,7 @@ def test_complete_quest_from_notes_and_extract_conclusion(tmp_path: Path) -> Non
 
         # Populated notes.md extracts meaningful lines without HTML comments or empty stubs
         notes_path.write_text(
-            "# ReAct\n\n> 问题：测试\n\n<!-- comment -->\n\n## 2. 讲回去草稿\n\n"
+            "# 本人识别\n\n> 问题：测试\n\n<!-- comment -->\n\n## 2. 讲回去草稿\n\n"
             "- 动机（为什么这样设计）：交替耦合减少长程规划漂移。\n"
             "- 机制（具体怎么实现）：Thought -> Action -> Observation 闭环。\n"
             "- 延伸追问（可选：假设 / 边界 / Follow-up）：\n",
@@ -282,13 +282,13 @@ def test_complete_quest_from_notes_and_extract_conclusion(tmp_path: Path) -> Non
         assert "交替耦合减少长程规划漂移" in updated.conclusion
         assert "Thought -> Action -> Observation" in updated.conclusion
         assert "comment" not in updated.conclusion
-        assert next_id == "reflexion-credit"
+        assert next_id == "progressive-disclosure"
 
 
 def test_heptabase_card_binding_and_coach_sync_instructions(tmp_path: Path) -> None:
     with AugmentDB(home=tmp_path) as db:
         ensure_seeded(db)
-        q = db.get_quest("react-vs-cot")
+        q = db.get_quest("self-alias-resolution")
         assert q is not None
         assert q.heptabase_card_id is None
 
@@ -298,7 +298,7 @@ def test_heptabase_card_binding_and_coach_sync_instructions(tmp_path: Path) -> N
         assert "read_space_instructions" in instr_before
         assert "create_object" in instr_before
         assert "place_whiteboard_objects" in instr_before
-        assert "link-heptabase react-vs-cot" in instr_before
+        assert "link-heptabase self-alias-resolution" in instr_before
         assert "尚未同步" in instr_before
 
         # Link Heptabase card + whiteboard
@@ -328,23 +328,23 @@ def test_learning_profile_auto_sync_for_personal_agents(tmp_path: Path) -> None:
     with AugmentDB(home=tmp_path) as db:
         ensure_seeded(db)
         # Pass one quest and link Heptabase, activate another, and create a rework card
-        workflow.prepare_study(db, "react-vs-cot", now=t0)
+        workflow.prepare_study(db, "self-alias-resolution", now=t0)
         workflow.pass_quest(
             db,
-            "react-vs-cot",
+            "self-alias-resolution",
             motivation="避免一次性全盘规划在动态环境失真",
             mechanism="推理与工具观察交替闭环",
             now=t0,
         )
-        db.set_quest_heptabase("react-vs-cot", "11111111-2222-4333-8444-555555555555")
+        db.set_quest_heptabase("self-alias-resolution", "11111111-2222-4333-8444-555555555555")
 
-        workflow.prepare_study(db, "bm25-saturation", now=t0)
+        workflow.prepare_study(db, "dreaming-conflict", now=t0)
         card, _ = workflow.add_card(
             db,
-            "bm25-saturation",
+            "dreaming-conflict",
             card_type=CardType.IDEA,
-            question="BM25 的 k1 控制什么？",
-            answer="词频增益的饱和速度。",
+            question="离线 Dreaming 为什么可能悄悄覆盖正确旧判断？",
+            answer="仅按时间取最新会误把后来的噪声推断当成新真值。",
         )
         workflow.review_card(db, card.id, 1, now=t0)
         workflow.review_card(db, card.id, 1, now=t0 + timedelta(minutes=1))
@@ -356,9 +356,9 @@ def test_learning_profile_auto_sync_for_personal_agents(tmp_path: Path) -> None:
         assert "augment-bridge" in skill_file.read_text(encoding="utf-8")
         text = profile_file.read_text(encoding="utf-8")
         assert "# Augment Learning Profile" in text
-        assert "## 1. 当前学习中" in text and "bm25-saturation" in text
-        assert "## 2. 需回炉补强" in text and "BM25 的 k1 控制什么？" in text
-        assert "## 4. 已掌握" in text and "react-vs-cot" in text and "Heptabase 已同步" in text
+        assert "## 1. 当前学习中" in text and "dreaming-conflict" in text
+        assert "## 2. 需回炉补强" in text and "离线 Dreaming 为什么可能悄悄覆盖正确旧判断？" in text
+        assert "## 4. 已掌握" in text and "self-alias-resolution" in text and "Heptabase 已同步" in text
         assert "避免一次性全盘规划" in text
         assert "## 5. 能力域与课题目录" in text and "memory-rag" in text
         assert "augment _api create" in text
@@ -378,7 +378,7 @@ def test_migration_todo_with_children_to_split_and_study_rejects_groups(tmp_path
     with AugmentDB(home=tmp_path) as db:
         assert db.get_quest("root").status == QuestStatus.SPLIT  # type: ignore[union-attr]
         assert db.get_quest("agent-loop").status == QuestStatus.SPLIT  # type: ignore[union-attr]
-        assert db.get_quest("react-vs-cot").status == QuestStatus.TODO  # type: ignore[union-attr]
+        assert db.get_quest("codex-code-agent").status == QuestStatus.TODO  # type: ignore[union-attr]
 
         # `prepare_study` must reject goal and domain nodes with child suggestions
         with pytest.raises(ValueError, match="长期目标") as exc_root:
@@ -387,4 +387,4 @@ def test_migration_todo_with_children_to_split_and_study_rejects_groups(tmp_path
 
         with pytest.raises(ValueError, match="能力域") as exc_dom:
             workflow.prepare_study(db, "agent-loop")
-        assert "react-vs-cot" in str(exc_dom.value)
+        assert "codex-code-agent" in str(exc_dom.value)

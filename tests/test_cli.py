@@ -30,20 +30,20 @@ def test_cli_coach_status_removed() -> None:
 def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AUGMENT_HOME", str(tmp_path))
 
-    # 1. Default status command seeds DB: 8 split containers + 25 todo leaf quests
+    # 1. Default status command seeds DB: 4 split containers + 17 todo leaf quests
     res = runner.invoke(app, ["--json"])
     assert res.exit_code == 0, res.output
     state = json.loads(res.output)
-    assert state["stats"]["total_quests"] == 33
-    assert state["stats"]["split_quests"] == 8
-    assert state["stats"]["todo_quests"] == 25
+    assert state["stats"]["total_quests"] == 21
+    assert state["stats"]["split_quests"] == 4
+    assert state["stats"]["todo_quests"] == 17
 
     # Study on a domain or goal container must fail cleanly with child suggestions
     bad_study = runner.invoke(app, ["study", "agent-loop", "--no-herdr", "--json"])
     assert bad_study.exit_code == 1
     bad_payload = json.loads(bad_study.output)
     assert bad_payload["ok"] is False
-    assert "react-vs-cot" in bad_payload["error"]
+    assert "codex-code-agent" in bad_payload["error"]
 
     # 2. Add a real quest -> readable slug ID
     res = runner.invoke(
@@ -127,8 +127,8 @@ def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     cid = json.loads(res_card.output)["card"]["id"]
 
     # Park & resume work on another quest
-    assert runner.invoke(app, ["_coach", "park", "bm25-saturation"]).exit_code == 0
-    res_resume = runner.invoke(app, ["_coach", "resume", "bm25-saturation"])
+    assert runner.invoke(app, ["_coach", "park", "dreaming-conflict"]).exit_code == 0
+    res_resume = runner.invoke(app, ["_coach", "resume", "dreaming-conflict"])
     assert res_resume.exit_code == 0
     assert json.loads(res_resume.output)["quest"]["status"] == "active"
 
@@ -148,7 +148,7 @@ def test_atomic_agent_crud_primitives_get_create_update_delete(tmp_path: Path, m
     # 1. GET full tree
     res_tree = runner.invoke(app, ["_api", "get"])
     assert res_tree.exit_code == 0, res_tree.output
-    assert json.loads(res_tree.output)["stats"]["total_quests"] == 33
+    assert json.loads(res_tree.output)["stats"]["total_quests"] == 21
 
     # 2. CREATE a new capability domain and a quest under it
     res_dom = runner.invoke(
@@ -245,10 +245,10 @@ def test_atomic_agent_crud_primitives_get_create_update_delete(tmp_path: Path, m
 def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AUGMENT_HOME", str(tmp_path))
 
-    # Start studying react-vs-cot and add handwritten notes
-    assert runner.invoke(app, ["study", "react-vs-cot", "--no-herdr", "--json"]).exit_code == 0
-    notes_path = tmp_path / "quests" / "react-vs-cot" / "notes.md"
-    notes_path.write_text("# ReAct\n\n## 我的手写笔记\n- 关键直觉：先观察再想下一步。\n", encoding="utf-8")
+    # Start studying self-alias-resolution and add handwritten notes
+    assert runner.invoke(app, ["study", "self-alias-resolution", "--no-herdr", "--json"]).exit_code == 0
+    notes_path = tmp_path / "quests" / "self-alias-resolution" / "notes.md"
+    notes_path.write_text("# 本人识别与别名归并\n\n## 我的手写笔记\n- 关键直觉：先观察再想下一步。\n", encoding="utf-8")
 
     # 1. Atomic failure: bad card (no question mark) must reject upfront without touching notes.md or quest status
     bad = runner.invoke(
@@ -256,7 +256,7 @@ def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_p
         [
             "_coach",
             "finish",
-            "react-vs-cot",
+            "self-alias-resolution",
             "--motivation",
             "避免长程规划失真",
             "--mechanism",
@@ -270,7 +270,7 @@ def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_p
     assert bad.exit_code == 1
     assert "问号" in json.loads(bad.output)["error"]
     assert "这段总结不应写入" not in notes_path.read_text(encoding="utf-8")
-    assert json.loads(runner.invoke(app, ["_api", "get", "react-vs-cot"]).output)["quest"]["status"] == "active"
+    assert json.loads(runner.invoke(app, ["_api", "get", "self-alias-resolution"]).output)["quest"]["status"] == "active"
 
     # 2. First valid finish: upserts summary block, keeps handwritten lines, creates 2 cards, marks done, returns Heptabase payload
     res1 = runner.invoke(
@@ -278,7 +278,7 @@ def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_p
         [
             "_coach",
             "finish",
-            "react-vs-cot",
+            "self-alias-resolution",
             "--motivation",
             "纯推理易产生幻觉，需要外部环境反馈纠偏",
             "--mechanism",
@@ -297,7 +297,7 @@ def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_p
     assert data1["quest"]["status"] == "done"
     assert data1["notes_updated"] is True
     assert len(data1["cards_created"]) == 2
-    assert data1["next_quest_id"] == "reflexion-credit"
+    assert data1["next_quest_id"] == "progressive-disclosure"
 
     hb1 = data1["heptabase_sync"]
     assert hb1["action"] == "create_and_place"
@@ -321,7 +321,7 @@ def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_p
         [
             "_coach",
             "finish",
-            "react-vs-cot",
+            "self-alias-resolution",
             "--motivation",
             "动态环境下需要观测闭环纠偏",
             "--mechanism",
@@ -349,5 +349,5 @@ def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_p
 
     # learning_profile.md reflects done quest + Heptabase link + finish interface
     profile = (tmp_path / "learning_profile.md").read_text(encoding="utf-8")
-    assert "react-vs-cot" in profile and "Heptabase 已同步" in profile
+    assert "self-alias-resolution" in profile and "Heptabase 已同步" in profile
     assert "augment _coach finish" in (tmp_path / "SKILL.md").read_text(encoding="utf-8")
