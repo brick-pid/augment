@@ -267,6 +267,16 @@ class AugmentDB:
         ):
             self.conn.execute("UPDATE quests SET status = ? WHERE status = ?", (new, old))
 
+        # One-time consistency migration: any node with children must not remain `todo`.
+        self.conn.execute(
+            """
+            UPDATE quests
+            SET status = 'split'
+            WHERE status = 'todo'
+              AND EXISTS (SELECT 1 FROM quests c WHERE c.parent_id = quests.id)
+            """
+        )
+
     def close(self) -> None:
         self.conn.close()
 
@@ -485,6 +495,14 @@ class AugmentDB:
         )
         self.conn.commit()
         if parent_id is not None:
+            parent_q = self.get_quest(parent_id)
+            if parent_q is not None and parent_q.status in {QuestStatus.TODO, QuestStatus.ACTIVE}:
+                validate_transition(parent_q.status, QuestStatus.SPLIT)
+                self.conn.execute(
+                    "UPDATE quests SET status = ?, updated_at = ? WHERE id = ?",
+                    (QuestStatus.SPLIT.value, now, parent_id),
+                )
+                self.conn.commit()
             self.recompute_parent_ready(parent_id)
         if sync_ui:
             self.export_ui_state()
@@ -596,7 +614,7 @@ class AugmentDB:
         ts = now or utc_now()
         now_iso = iso_utc(ts)
 
-        if all_done and parent.status in {QuestStatus.SPLIT, QuestStatus.TODO}:
+        if all_done and parent.status == QuestStatus.SPLIT:
             validate_transition(parent.status, QuestStatus.READY, allow_system_ready=True)
             self.conn.execute(
                 "UPDATE quests SET status = ?, updated_at = ? WHERE id = ?",
@@ -812,21 +830,19 @@ class AugmentDB:
     # Daily recommendation & ui_state.json export
     # ------------------------------------------------------------------
     def recommend_quest_id(self, ordered: list[tuple[Quest, int]] | None = None) -> str | None:
-        """Recommend next quest for '今日': priority ready > active > next leaf todo."""
+        """Recommend next playable quest for '今日': priority ready > active > next leaf todo."""
         items = [q for q, _ in (ordered if ordered is not None else self.list_tree_ordered())]
-        for q in items:
+        playable = [q for q in items if q.kind == QuestKind.QUEST]
+        for q in playable:
             if q.status == QuestStatus.READY:
                 return q.id
-        for q in items:
+        for q in playable:
             if q.status == QuestStatus.ACTIVE:
                 return q.id
-        for q in items:
-            if q.kind == QuestKind.QUEST and q.status == QuestStatus.TODO:
-                return q.id
-        for q in items:
+        for q in playable:
             if q.status == QuestStatus.TODO:
                 return q.id
-        return items[0].id if items else None
+        return playable[0].id if playable else (items[0].id if items else None)
 
     def build_ui_state(self, *, now: datetime | None = None) -> UiState:
         ts = now or utc_now()

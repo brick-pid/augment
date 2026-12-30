@@ -1,6 +1,6 @@
 # Augment
 
-A cross-platform (macOS, Linux, Windows) three-column algorithmic-thinking dojo layout for Herdr: on the left sits the Augment quest tree and "今日" panel (`augment-map`), in the center runs `$EDITOR notes.md` (with an interactive shell for optional `lab/` Python experiments), and on the right runs a single interactive Coach coding agent (`agy`, `claude`, `codex`, `pi`, or `gemini`) that probes understanding along four fixed dimensions (mechanism, motivation, assumptions, boundaries), critiques decompositions, verifies merges, and distills FSRS flashcards.
+A macOS & Windows three-column algorithmic-thinking dojo layout for Herdr: on the left sits the Augment quest tree and "今日" panel (`augment-map`), in the center runs `$EDITOR notes.md` (with automatic unsaved-buffer protection and an interactive shell for optional `lab/` Python experiments), and on the right runs a single interactive Coach coding agent (`agy`, `claude`, `codex`, `pi`, or `gemini`) that probes understanding along four fixed dimensions (mechanism, motivation, assumptions, boundaries), critiques decompositions, verifies merges, and distills FSRS flashcards.
 
 ![Augment](preview.png)
 
@@ -11,17 +11,17 @@ From left to right, the window uses the native system title bar and splits horiz
 1. **Left sidebar (`augment-map`, 296 px, resizable 220–480 px, `chrome` background):**
    - **Header**: `Augment 练功房`, subtitle `Coach <agent> · N 课题`, `+ 课题` button, and `↻` refresh button.
    - **"今日" card**: Due-card count with `复习` button, today's review count, and a recommended next quest (`ready` > `active` > next leaf `todo`) with one-click `开始` button.
-   - **Coach-busy confirmation banner (conditional)**: Appears when switching quests while the active Coach terminal is in `working` state (`取消` / `确认切换`).
+   - **Inline guard banner (conditional)**: Appears when switching quests while Coach is `working` or while an unrecognized editor has `notes.md` open (`取消` / `确认切换`).
    - **Filter strip**: `全部` / `进行中` / `待合并` / `已通关`.
    - **Scrollable quest tree**: Indented rows (`depth * 12` px) with fold chevrons (`▾`/`▸`), 6 distinct status icons (`○` 未开始 `dim`, `●` 学习中 `accent`, `◇` 已拆题 `working`, `★` 待合并 `blocked`, `✓` 已通关 `done`, `◌` 已搁置 `muted`), `回炉` badge when a card hits 2 consecutive Again ratings, child completion ratio (`2/3`), and card/due count chips.
    - **Selected quest footer card**: Shows the selected quest's status, child progress, cumulative study minutes, full core question, rework hint, and a primary `开始学习` / `开始合并` button (omitted for goal/domain containers).
    - **Legend & shortcuts footer**: Compact 6-icon status legend, keyboard hint (`j/k 移动 · ↵ 学习 · a 加题 · r 复习`), and `回默认视图`.
 2. **Single Dojo workspace (`main`, remaining width, `{ "tab": "active" }`):**
-   - The `Augment` space maintains a **single tab named `练功房`** with two side-by-side panes (1 px gap, `accent` focus border, 0.12 veil, 32 px `sheet-pane` headers):
-     - **Middle pane (`notes.md · <id>`)**: Terminal rooted at the active quest folder running `$EDITOR notes.md` (cross-platform fallback across macOS, Linux, Windows PowerShell), staying open as an interactive shell for `lab/` Python experiments.
+   - The `Augment` space preserves a **single tab named `练功房`** across quest switches (replacing only the inner panes without closing the tab) with two side-by-side panes (1 px gap, `accent` focus border, 0.12 veil, 32 px `sheet-pane` headers):
+     - **Middle pane (`notes.md · <id>`)**: Terminal rooted at the active quest folder running `$EDITOR notes.md` (auto-saves Vim/Neovim via `Esc Esc` + `ZZ` before switching; prompts for unrecognized editors), staying open as an interactive shell for `lab/` Python experiments.
      - **Right pane (`Coach · <agent>`)**: Globally at most one live Coach terminal managed by `herdr-core` (`hc`), restarted cleanly on quest switch with state-aware opening prompts (normal study / merge verification / rework review / >30 min split nudge).
 3. **Dialogs (`augment-add` & `augment-review`):**
-   - **`augment-add`** (560×380 `dialog`, `popover` background): `具体课题` / `长期目标` toggle, auto-focused `Input` on `surface` background, parent tree list loaded directly from `ui_state.json`, and `取消` / `添加并学习` / `添加课题`.
+   - **`augment-add`** (580×540 `dialog`, `popover` background): `具体课题` / `长期目标` toggle, auto-focused `Input` on `surface` background, `✦ 智能推荐` parent recommendation (Gemini 4 Helium / Neon with offline lexical fallback), parent tree list defaulting to the active quest's capability domain (showing ≥ 6 rows cleanly with zero clipping), and `取消` / `添加并学习` / `添加课题`.
    - **`augment-review`** (640×460 `dialog`, `popover` background): Progress badge, `思想卡` / `结构卡` chip, `需回炉` badge when applicable, clickable `前往课题：<title>` link to jump straight to that quest, scrollable Q&A cards, `显示答案` button, and 4 FSRS rating cards (`1 重来`, `2 困难`, `3 良好`, `4 简单`) with live interval previews.
 
 ## How it behaves
@@ -31,14 +31,14 @@ From left to right, the window uses the native system title bar and splits horiz
 - **Keyboard navigation in `augment-map`**: `j`/`k` (or `↑`/`↓`) moves selection and scrolls into view; `Enter` starts study (or toggles fold); `←`/`→` (or `h`/`l`) folds/expands or jumps parent/child; `a` opens `augment-add`; `r` opens `augment-review`.
 - **Keyboard in dialogs**: `augment-add` focuses its text input immediately (`Enter` submits, `Esc` blurs and closes). `augment-review` focuses immediately (`Space`/`Enter` reveals answer, `1`–`4` submits FSRS rating, `Esc` closes).
 - **Agent status**: Shown natively by `sheet-pane` headers (`working` spinner, `blocked` badge, `done` dot, `idle` quiet header).
-- **Global shortcuts (`keys.json`) & Command Palette**: `ctrl-shift-a` / `ctrl-shift-r` / `ctrl-shift-b` on Windows & Linux (`cmd-shift-a` / `cmd-shift-r` / `cmd-b` on macOS), plus `Augment: 添加课题` and `Augment: 复习到期卡片` in the Command Palette.
+- **Global shortcuts (`keys.json`) & Command Palette**: `cmd-shift-a` / `cmd-shift-r` / `cmd-b` on macOS (`ctrl-shift-a` / `ctrl-shift-r` / `ctrl-shift-b` on Windows), plus `Augment: 添加课题` and `Augment: 复习到期卡片` in the Command Palette.
 
 ## Built from
 
 - **Layout (`layouts/augment.json`)**: `root` (`row`, `chrome` bg) → `augment-map` (`block`, 296 px, min 220, max 480) + `main` (`block`, `{ tab: "active" }` with `sheet-pane` 32 px headers).
-- **Custom Mods (v0.3.0, pure semantic `theme()` colors only)**:
-  - `mods/augment-map/` (`focusable: true`): `readTextFile`, `watchFolder`, `exec` (writes only), `terminals`, `nextCommand`, `run`, `notify`, `theme`, `home`, `window`, `checking`.
-  - `mods/augment-add/` (`overlay: dialog 560×380`, `palette` entry): `readTextFile`, `exec`, `closeOverlay`, `notify`, `props`, `theme`, `home`, `window`, `checking`.
+- **Custom Mods (v0.4.0, pure semantic `theme()` colors only)**:
+  - `mods/augment-map/` (`main.js` + `lib.js`, `focusable: true`): `readTextFile`, `watchFolder`, `exec` (writes only), `terminals`, `nextCommand`, `run`, `notify`, `theme`, `home`, `window`, `checking`.
+  - `mods/augment-add/` (`overlay: dialog 580×540`, `palette` entry): `readTextFile`, `exec`, `closeOverlay`, `notify`, `props`, `theme`, `home`, `window`, `checking`.
   - `mods/augment-review/` (`overlay: dialog 640×460`, `palette` entry): `exec`, `closeOverlay`, `notify`, `props`, `theme`, `checking`.
 - **Shipped Mods reused**: `sheet-pane`.
 - **External programs**: `augment` CLI (`uv tool install git+https://github.com/brick-pid/augment`), `hc` (`herdr-core`), system editor, and any installed Coach CLI (`agy`, `claude`, `codex`, `pi`, `gemini`).
@@ -52,7 +52,7 @@ From left to right, the window uses the native system title bar and splits horiz
 
 ## Done when
 
-1. Idle for 60 seconds with `augment-map` visible: 0 `augment` process launches.
-2. Switch across 10 consecutive quests: `hc ls` has ≤ 1 live Augment Coach agent and `Augment` space has strictly 1 tab (`练功房`).
+1. Idle for 60 seconds with `augment-map` visible: 0 `augment` process launches, and idle Herdr CPU matches `main` layout within 2 percentage points.
+2. Unsaved edits in Vim `notes.md` survive quest switching intact while preserving the single `练功房` tab (`tab_id` unchanged) and ≤ 1 live Coach.
 3. All three mods pass `herdr-app check` and render cleanly across dark (`graphite`), light (`paper`), and `win98` themes with zero hardcoded hex colors.
-4. Full keyboard navigation (`j`/`k`/`Enter`/`←`/`→`/`a`/`r`) works in `augment-map`, and clicking a card's quest link in `augment-review` jumps straight to that quest.
+4. `augment-add` shows ≥ 6 parent options without clipping and supports AI parent recommendation (`gemini-4-helium` / `neon`).

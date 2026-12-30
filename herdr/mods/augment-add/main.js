@@ -1,4 +1,7 @@
-// Augment quick-add dialog (v0.3.0): reads parent list from ui_state.json, submits via `augment add`.
+// Augment quick-add dialog (v0.4.0, macOS and Windows):
+// - Reads parent list from ui_state.json, defaults to current quest's capability domain
+// - Smart AI parent recommendation via `augment _api suggest-parent` (Gemini 4 Helium / Neon, local fallback)
+// - Tall dialog (580x540) showing >= 6 parent rows cleanly without clipping
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
@@ -17,16 +20,41 @@ function defaultSnapshotPath() {
   return joinPath(joinPath(joinPath(joinPath(h, ".local"), "share"), "augment"), "ui_state.json");
 }
 
+function findDefaultDomainId(allQuests, currentQuestId) {
+  if (!Array.isArray(allQuests) || !allQuests.length) return "root";
+  const byId = new Map(allQuests.map((q) => [q.id, q]));
+  let node = currentQuestId ? byId.get(currentQuestId) : null;
+  const seen = new Set();
+  while (node && !seen.has(node.id)) {
+    seen.add(node.id);
+    if (node.kind === "domain") return node.id;
+    node = node.parent_id ? byId.get(node.parent_id) : null;
+  }
+  const root = allQuests.find((q) => q.kind === "goal") ?? allQuests[0];
+  return root.id;
+}
+
 export default class AugmentAdd extends View {
   init(_props, cx) {
     this.question = "";
     this.isGoal = false;
     this.parentId = "root";
-    this.parents = [];
+    this.userPickedParent = false;
+    this.allQuests = [];
+    this.baseParents = [];
     this.loadingParents = false;
+    this.suggesting = false;
+    this.suggestSource = null;
+    this.suggestModel = null;
+    this.suggestNote = null;
+    this.suggestedTitle = "";
+    this.recommendations = [];
+    this.lastSuggestedQuestion = "";
+    this.suggestGen = 0;
     this.submitting = false;
     this.error = null;
     this.inputFocused = true;
+    this.closed = false;
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
 
@@ -36,6 +64,7 @@ export default class AugmentAdd extends View {
     this.input.on("change", (_e, cx) => {
       this.question = this.input.value();
       this.error = null;
+      this.scheduleSuggest(cx);
       cx.notify();
     });
     this.input.on("submit", (_e, cx) => this.submit(false, cx));
@@ -51,11 +80,15 @@ export default class AugmentAdd extends View {
     if (checking()) return;
 
     this.input.focus();
-    cx.timer.after(120, () => this.input.focus());
+    cx.timer.after(120, () => {
+      if (!this.closed) this.input.focus();
+    });
     this.loadParents(cx);
   }
 
   close() {
+    this.closed = true;
+    this.suggestGen += 1;
     this.input?.blur();
     this.input?.release();
   }
@@ -75,23 +108,112 @@ export default class AugmentAdd extends View {
           const res = await exec("augment", ["_api", "state"]);
           if (res.code === 0 && res.stdout.trim()) data = JSON.parse(res.stdout);
         }
-        if (data) {
+        if (data && !this.closed) {
           const all = data.quests ?? [];
+          this.allQuests = all;
           const candidates = all.filter(
             (q) => q.kind === "goal" || q.kind === "domain" || q.status === "split" || q.id === data.current_quest_id
           );
-          this.parents = candidates;
-          if (data.current_quest_id && candidates.some((c) => c.id === data.current_quest_id)) {
-            const cur = candidates.find((c) => c.id === data.current_quest_id);
-            this.parentId = cur.kind === "quest" && cur.parent_id ? cur.parent_id : cur.id;
-          } else if (candidates.length > 0) {
-            this.parentId = candidates[0].id;
+          this.baseParents = candidates;
+          if (!this.userPickedParent && candidates.length > 0) {
+            const defId = findDefaultDomainId(all, data.current_quest_id);
+            this.parentId = candidates.some((c) => c.id === defId) ? defId : candidates[0].id;
           }
         }
       } catch {}
-      this.loadingParents = false;
-      cx.notify();
+      if (!this.closed) {
+        this.loadingParents = false;
+        cx.notify();
+      }
     });
+  }
+
+  scheduleSuggest(cx) {
+    if (this.isGoal || this.closed) return;
+    const text = this.question.trim();
+    const gen = ++this.suggestGen;
+    if (text.length < 6) {
+      if (!text) {
+        this.recommendations = [];
+        this.suggestSource = null;
+        this.suggestModel = null;
+        this.suggestNote = null;
+        this.lastSuggestedQuestion = "";
+      }
+      return;
+    }
+    cx.timer.after(900, (cx) => {
+      if (this.closed || this.isGoal || this.suggestGen !== gen) return;
+      if (this.question.trim() === this.lastSuggestedQuestion && this.recommendations.length > 0) return;
+      this.requestSuggestion(cx, gen);
+    });
+  }
+
+  requestSuggestion(cx, expectedGen) {
+    const text = this.question.trim();
+    if (!text) {
+      this.error = "请先输入核心问题，再进行智能推荐。";
+      cx.notify();
+      return;
+    }
+    const gen = expectedGen ?? ++this.suggestGen;
+    this.suggesting = true;
+    this.suggestNote = null;
+    this.error = null;
+    cx.notify();
+
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec("augment", ["_api", "suggest-parent", text]);
+        if (this.closed || this.suggestGen !== gen) return;
+        if (res.code === 0 && res.stdout.trim()) {
+          const parsed = JSON.parse(res.stdout);
+          const recs = Array.isArray(parsed?.recommendations) ? parsed.recommendations : [];
+          this.recommendations = recs;
+          this.suggestSource = parsed?.source ?? null;
+          this.suggestModel = parsed?.model ?? null;
+          this.suggestNote = parsed?.fallback_reason ?? null;
+          this.suggestedTitle = parsed?.suggested_title ?? "";
+          this.lastSuggestedQuestion = text;
+          if (!this.userPickedParent && recs.length > 0) {
+            this.parentId = recs[0].parent_id;
+            this.scroll.scroll_to_item(0);
+          }
+        } else {
+          this.suggestNote = "推荐失败，请手动选择父节点";
+        }
+      } catch {
+        if (!this.closed && this.suggestGen === gen) {
+          this.suggestNote = "推荐暂不可用，请手动选择父节点";
+        }
+      } finally {
+        if (!this.closed && this.suggestGen === gen) {
+          this.suggesting = false;
+          cx.notify();
+        }
+      }
+    });
+  }
+
+  orderedParentItems() {
+    const byId = new Map(this.allQuests.map((q) => [q.id, q]));
+    const recMap = new Map(this.recommendations.map((r, i) => [r.parent_id, { ...r, rank: i + 1 }]));
+    const items = [];
+    const seen = new Set();
+
+    // Put AI-recommended parents at the top (including specific quests if recommended).
+    for (const rec of this.recommendations) {
+      if (seen.has(rec.parent_id)) continue;
+      seen.add(rec.parent_id);
+      const q = byId.get(rec.parent_id) ?? { id: rec.parent_id, title: rec.title, kind: rec.kind };
+      items.push({ ...q, recReason: rec.reason, recRank: recMap.get(rec.parent_id)?.rank ?? 1 });
+    }
+    for (const p of this.baseParents) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      items.push({ ...p, recReason: null, recRank: null });
+    }
+    return items;
   }
 
   dismiss() {
@@ -163,6 +285,7 @@ export default class AugmentAdd extends View {
 
   render() {
     const t = theme();
+    const parents = this.orderedParentItems();
     const pill = (id, label, active, onClick) =>
       h_flex()
         .id(id)
@@ -196,6 +319,14 @@ export default class AugmentAdd extends View {
         .when(disabled, (el) => el.opacity(0.5))
         .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick))
         .child(label);
+
+    const suggestStatus = this.suggesting
+      ? "正在智能推荐…"
+      : this.suggestSource === "ai"
+        ? `✦ ${this.suggestModel || "AI"} 推荐`
+        : this.suggestSource === "local"
+          ? "本地主题匹配"
+          : null;
 
     return v_flex()
       .id("augment-add-dialog")
@@ -253,7 +384,48 @@ export default class AugmentAdd extends View {
             .flex_1()
             .min_h(0)
             .gap(6)
-            .child(div().flex_none().text_size(11.5).text_color(t.dim).child("挂接父节点"))
+            .child(
+              h_flex()
+                .flex_none()
+                .items_center()
+                .gap(8)
+                .child(div().text_size(11.5).text_color(t.dim).child("挂接父节点"))
+                .when(Boolean(suggestStatus), (s) =>
+                  s.child(
+                    div()
+                      .text_size(10.5)
+                      .text_color(this.suggestSource === "ai" ? t.accent : t.dim)
+                      .child(suggestStatus)
+                  )
+                )
+                .child(div().flex_1())
+                .child(
+                  h_flex()
+                    .id("aa-suggest-btn")
+                    .px(8)
+                    .py(3)
+                    .rounded(5)
+                    .border_1()
+                    .border_color(this.suggesting ? t.border : t.accent)
+                    .bg(t.surface)
+                    .text_size(11)
+                    .font_medium()
+                    .text_color(this.suggesting ? t.dim : t.accent)
+                    .when(!this.suggesting, (b) =>
+                      b
+                        .cursor_pointer()
+                        .hover((s) => s.bg(t.selected))
+                        .on_click((_e, cx) => {
+                          this.userPickedParent = false;
+                          this.requestSuggestion(cx);
+                        })
+                    )
+                    .child(this.suggesting ? "推荐中…" : "✦ 智能推荐")
+                )
+            )
+            .when(Boolean(this.suggestNote), (n) =>
+              n.child(div().flex_none().text_size(10.5).text_color(t.dim).child(this.suggestNote))
+            )
             .child(
               v_flex()
                 .id("aa-parent-list")
@@ -263,34 +435,73 @@ export default class AugmentAdd extends View {
                 .track_scroll(this.scroll)
                 .gap(4)
                 .children(
-                  this.parents.length > 0
-                    ? this.parents.map((p) =>
-                        h_flex()
+                  parents.length > 0
+                    ? parents.map((p) => {
+                        const selected = this.parentId === p.id;
+                        return v_flex()
                           .id(`aa-p-${p.id}`)
                           .w_full()
-                          .px(9)
-                          .py(5)
-                          .gap(8)
-                          .items_center()
+                          .px(10)
+                          .py(6)
+                          .gap(2)
                           .rounded(6)
                           .cursor_pointer()
-                          .bg(this.parentId === p.id ? t.selected : t.surface)
+                          .bg(selected ? t.selected : t.surface)
                           .border_1()
-                          .border_color(this.parentId === p.id ? t.accent : t.border)
-                          .hover((s) => s.bg(this.parentId === p.id ? t.selected : t.raised))
+                          .border_color(selected ? t.accent : p.recRank ? t.input : t.border)
+                          .hover((s) => s.bg(selected ? t.selected : t.raised))
                           .on_click((_e, cx) => {
                             this.parentId = p.id;
+                            this.userPickedParent = true;
                             cx.notify();
                           })
                           .child(
-                            div()
-                              .text_size(11)
-                              .text_color(this.parentId === p.id ? t.accent : t.dim)
-                              .child(this.parentId === p.id ? "●" : "○")
+                            h_flex()
+                              .w_full()
+                              .gap(8)
+                              .items_center()
+                              .child(
+                                div()
+                                  .text_size(11)
+                                  .text_color(selected ? t.accent : t.dim)
+                                  .child(selected ? "●" : "○")
+                              )
+                              .child(
+                                div()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .truncate()
+                                  .text_size(12)
+                                  .when(selected || Boolean(p.recRank), (x) => x.font_semibold())
+                                  .child(p.title)
+                              )
+                              .when(Boolean(p.recRank), (r) =>
+                                r.child(
+                                  div()
+                                    .flex_none()
+                                    .px(5)
+                                    .py(1)
+                                    .rounded(4)
+                                    .bg(t.raised)
+                                    .text_size(9.5)
+                                    .font_semibold()
+                                    .text_color(t.accent)
+                                    .child(p.recRank === 1 ? "✦ 最佳推荐" : "✦ 推荐")
+                                )
+                              )
+                              .child(div().flex_none().text_size(10.5).text_color(t.dim).child(p.id))
                           )
-                          .child(div().flex_1().truncate().text_size(12).child(p.title))
-                          .child(div().text_size(10.5).text_color(t.dim).child(p.id))
-                      )
+                          .when(Boolean(p.recReason), (r) =>
+                            r.child(
+                              div()
+                                .pl(19)
+                                .truncate()
+                                .text_size(10.5)
+                                .text_color(t.muted)
+                                .child(p.recReason)
+                            )
+                          );
+                      })
                     : [
                         div()
                           .text_size(11.5)

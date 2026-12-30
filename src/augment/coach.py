@@ -1,4 +1,4 @@
-"""Cross-platform Coach prompt generation and launch command builders (macOS, Linux, Windows)."""
+"""Cross-platform Coach prompt generation and launch command builders (macOS and Windows)."""
 
 from __future__ import annotations
 
@@ -26,6 +26,15 @@ AGENT_INSTRUCTION_FILES: dict[str, str] = {
     "claude": "CLAUDE.md",
     "codex": "AGENTS.md",
     "pi": "AGENTS.md",
+}
+
+# Single Agent -> (binary, pre-prompt flags) table shared across macOS and Windows.
+AGENT_COMMAND_SPECS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "agy": ("agy", ("-i",)),
+    "gemini": ("gemini", ("-i",)),
+    "claude": ("claude", ()),
+    "codex": ("codex", ("--no-daemon",)),
+    "pi": ("pi", ()),
 }
 
 
@@ -129,8 +138,10 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
    - 优先从用户在讲回去中**出错、跳步或卡住的地方**提炼卡片，而不是复述定义。
    - 分为**思想卡 (`idea`)**（结论与直觉）和**结构卡 (`structure`)**（拆法与合法）。
    - 质量门禁：问题必须且只能包含 **1 个问号**；答案不超过 **120 字**。
-6. **修改状态前必须先跟用户确认**：
-   - 调用任何会修改状态的 `augment _coach` 命令前，必须先把拟写入的内容完整展示给用户，**获得明确确认后再执行**。
+6. **执行写命令前必须先经用户确认**：
+   - 调用任何会修改状态的 `augment _coach` 写命令前，必须先在对话中列出拟变更内容，**等待用户明确回复确认后再执行**。
+7. **严禁编辑 `notes.md`**：
+   - `notes.md` 只由用户本人书写与整理；你可以只读查看 `notes.md` 了解用户的思路，但**绝不修改、追加或覆写 `notes.md`**。
 
 ## 当前课题上下文
 
@@ -278,6 +289,16 @@ def _windows_env_prefix(home: Path) -> str:
     return ""
 
 
+def _resolve_agent_spec(chosen: str, *, platform: str) -> tuple[str, tuple[str, ...]]:
+    """Return (executable, pre_prompt_flags) from AGENT_COMMAND_SPECS for macOS or Windows."""
+    binary, flags = AGENT_COMMAND_SPECS.get(chosen, (chosen, ()))
+    if not platform.startswith("win") and chosen == "agy":
+        local_agy = Path.home() / ".local" / "bin" / "agy"
+        if local_agy.exists():
+            return str(local_agy), flags
+    return binary, flags
+
+
 def build_coach_argv(
     db: AugmentDB,
     quest: Quest,
@@ -285,46 +306,23 @@ def build_coach_argv(
     agent: str | None = None,
     platform: str | None = None,
 ) -> list[str]:
-    """Build cross-platform command argv to run the interactive Coach agent inside hc."""
+    """Build macOS or Windows command argv to run the interactive Coach agent inside hc."""
     plat = (platform or sys.platform).lower()
     chosen = normalize_agent_name(agent or db.get_coach_agent())
     opening = build_opening_prompt(db, quest)
+    binary, flags = _resolve_agent_spec(chosen, platform=plat)
 
     if plat.startswith("win"):
         ps = _windows_shell()
         prefix = _windows_env_prefix(db.home)
-        q_open = _ps_quote(opening)
-        if chosen == "agy":
-            invoke = f"& agy -i {q_open}"
-        elif chosen == "gemini":
-            invoke = f"& gemini -i {q_open}"
-        elif chosen == "claude":
-            invoke = f"& claude {q_open}"
-        elif chosen == "codex":
-            invoke = f"& codex --no-daemon {q_open}"
-        elif chosen == "pi":
-            invoke = f"& pi {q_open}"
-        else:
-            invoke = f"& {_ps_quote(chosen)} {q_open}"
-        return [ps, "-NoExit", "-Command", f"{prefix}{invoke}"]
+        bin_token = binary if binary in AGENT_COMMAND_SPECS else _ps_quote(binary)
+        parts = ["&", bin_token, *flags, _ps_quote(opening)]
+        return [ps, "-NoExit", "-Command", f"{prefix}{' '.join(parts)}"]
 
     shell = _posix_shell()
     prefix = _unix_env_prefix(db.home)
-    if chosen == "agy":
-        local_agy = Path.home() / ".local" / "bin" / "agy"
-        agy_bin = shlex.quote(str(local_agy)) if local_agy.exists() else "agy"
-        run_part = f"{agy_bin} -i {shlex.quote(opening)}"
-    elif chosen == "gemini":
-        run_part = f"gemini -i {shlex.quote(opening)}"
-    elif chosen == "claude":
-        run_part = f"claude {shlex.quote(opening)}"
-    elif chosen == "codex":
-        run_part = f"codex --no-daemon {shlex.quote(opening)}"
-    elif chosen == "pi":
-        run_part = f"pi {shlex.quote(opening)}"
-    else:
-        run_part = f"{shlex.quote(chosen)} {shlex.quote(opening)}"
-
+    cmd_tokens = [binary if binary == chosen else shlex.quote(binary), *flags, shlex.quote(opening)]
+    run_part = " ".join(cmd_tokens)
     exec_tail = f"exec {shlex.quote(shell)} -l" if Path(shell).name in {"zsh", "bash"} else "exec /bin/sh"
     return [shell, "-lc", f"{prefix}{run_part}; {exec_tail}"]
 
@@ -335,7 +333,11 @@ def build_notes_argv(
     *,
     platform: str | None = None,
 ) -> list[str]:
-    """Build cross-platform command argv for the middle pane ($EDITOR notes.md + lab/ shell)."""
+    """Build cross-platform command argv for the middle pane ($EDITOR notes.md + lab/ shell).
+
+    Marks active editor state via `hc label $HC_TERMINAL_ID augment.editor=<name|shell>`
+    so switching quests can safely auto-save Vim/Neovim or prompt for other editors.
+    """
     plat = (platform or sys.platform).lower()
     if plat.startswith("win"):
         ps = _windows_shell()
@@ -346,7 +348,14 @@ def build_notes_argv(
             f"{prefix}"
             "$ed = if ($env:EDITOR) { $env:EDITOR } elseif ($env:VISUAL) { $env:VISUAL } "
             "else { foreach ($c in 'nvim','vim','nano') { if (Get-Command $c -ErrorAction SilentlyContinue) { $c; break } } }; "
-            "if ($ed) { & $ed notes.md } else { Get-Content quest.md }; "
+            "if ($ed) { "
+            "$edParts = $ed -split '\\s+'; "
+            "$edName = [System.IO.Path]::GetFileNameWithoutExtension($edParts[0]).ToLower(); "
+            "if ($env:HC_TERMINAL_ID) { hc label $env:HC_TERMINAL_ID \"augment.editor=$edName\" 2>$null }; "
+            "if ($edParts.Length -gt 1) { & $edParts[0] @($edParts[1..($edParts.Length-1)] + 'notes.md') } "
+            "else { & $edParts[0] notes.md }; "
+            "if ($env:HC_TERMINAL_ID) { hc label $env:HC_TERMINAL_ID 'augment.editor=shell' 2>$null }; "
+            "} else { Get-Content quest.md }; "
             f"Write-Host ''; Write-Host {title_line}; Write-Host {hint_line}; Get-ChildItem"
         )
         return [ps, "-NoExit", "-Command", script]
@@ -358,11 +367,17 @@ def build_notes_argv(
         "退出编辑器后可直接在此运行 lab/ 下的 Python 实验。\\n\\n'"
     )
     editor_pick = (
+        'hc_bin="$(command -v hc 2>/dev/null || ([ -x "$HOME/.local/bin/hc" ] && printf %s "$HOME/.local/bin/hc"))"; '
         'ed="${EDITOR:-${VISUAL:-}}"; '
         'if [ -z "$ed" ]; then '
         'for c in nvim vim nano vi; do command -v "$c" >/dev/null 2>&1 && { ed="$c"; break; }; done; '
         "fi; "
-        'if [ -n "$ed" ]; then $ed notes.md; else cat quest.md; fi'
+        'if [ -n "$ed" ]; then '
+        'ed_bin="${ed%% *}"; ed_name="${ed_bin##*/}"; '
+        '[ -n "$HC_TERMINAL_ID" ] && [ -n "$hc_bin" ] && "$hc_bin" label "$HC_TERMINAL_ID" "augment.editor=$ed_name" >/dev/null 2>&1 || true; '
+        'eval "$ed notes.md"; '
+        '[ -n "$HC_TERMINAL_ID" ] && [ -n "$hc_bin" ] && "$hc_bin" label "$HC_TERMINAL_ID" "augment.editor=shell" >/dev/null 2>&1 || true; '
+        "else cat quest.md; fi"
     )
     exec_tail = f"exec {shlex.quote(shell)} -l" if Path(shell).name in {"zsh", "bash"} else "exec /bin/sh"
     return [shell, "-lc", f"{prefix}{editor_pick}; {banner}; ls -la; {exec_tail}"]

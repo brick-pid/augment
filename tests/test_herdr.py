@@ -12,6 +12,8 @@ from augment.db import AugmentDB
 from augment.herdr import (
     CoachBusyError,
     CommandOutput,
+    NotesSaveError,
+    NotesUnsavedError,
     apply_key_merge,
     compute_key_merge_plan,
     ensure_herdr_mods_up_to_date,
@@ -78,26 +80,18 @@ def test_install_and_version_auto_sync(tmp_path: Path) -> None:
 
     assert ensure_herdr_mods_up_to_date(target_home=tmp_path) is True
     updated = json.loads(mod_manifest.read_text(encoding="utf-8"))
-    assert updated["version"] == "0.3.0"
+    from augment import __version__
+
+    assert updated["version"] == __version__
 
 
-def test_single_dojo_restarts_coach_and_guards_working(tmp_path: Path, monkeypatch) -> None:
-    herdr_home = tmp_path / "herdr-app"
-    monkeypatch.setenv("HERDR_APP_HOME", str(herdr_home))
-
-    state: dict = {
-        "layout": "main",
-        "spaces": [],
-        "hc_terminals": [],
-        "next_tab": 1,
-        "next_term": 1,
-    }
-
+def _make_fake_herdr_runner(state: dict):
     def fake_runner(argv: list[str]) -> CommandOutput:
+        state.setdefault("calls", []).append(argv)
         if argv == ["herdr-app", "status"]:
             return CommandOutput(
                 0,
-                json.dumps({"layout": state["layout"], "overlays": [], "focused_pane": "p-notes"}),
+                json.dumps({"layout": state["layout"], "overlays": [], "focused_pane": state.get("focused_pane", "p-t1")}),
                 "",
             )
         if argv[:3] == ["herdr-app", "do", "layout.switch"]:
@@ -105,36 +99,86 @@ def test_single_dojo_restarts_coach_and_guards_working(tmp_path: Path, monkeypat
             return CommandOutput(0, json.dumps({"ok": True}), "")
         if argv == ["herdr-app", "ls"]:
             return CommandOutput(0, json.dumps({"spaces": state["spaces"], "recent": []}), "")
-        if argv == ["hc", "ls", "--json"]:
-            return CommandOutput(0, json.dumps({"terminals": state["hc_terminals"]}), "")
+        if argv[:2] == ["hc", "ls"]:
+            include_all = "--all" in argv
+            label_filter = None
+            if "--label" in argv:
+                idx = argv.index("--label")
+                if idx + 1 < len(argv) and "=" in argv[idx + 1]:
+                    label_filter = tuple(argv[idx + 1].split("=", 1))
+            matched = []
+            for t in state["hc_terminals"]:
+                if not include_all and t.get("state") != "live":
+                    continue
+                if label_filter:
+                    k, v = label_filter
+                    if (t.get("labels") or {}).get(k) != v:
+                        continue
+                # Mirror real `hc ls --json` behavior: omit labels from ls output!
+                matched.append({"address": t["address"], "state": t["state"]})
+            return CommandOutput(0, json.dumps({"terminals": matched}), "")
+        if argv[:2] == ["hc", "get"]:
+            addr = argv[2]
+            for t in state["hc_terminals"]:
+                if t["address"] == addr:
+                    return CommandOutput(0, json.dumps(t), "")
+            return CommandOutput(1, "", "not found")
+        if argv[:2] == ["hc", "keys"]:
+            addr = argv[2]
+            keys = argv[3:]
+            state.setdefault("keys_sent", []).append((addr, keys))
+            if keys == ["shift+z", "shift+z"] and not state.get("vim_fail_save"):
+                for t in state["hc_terminals"]:
+                    if t["address"] == addr:
+                        t["labels"]["augment.editor"] = "shell"
+                        t["foreground"] = {"name": "zsh"}
+            return CommandOutput(0, "", "")
+        if argv[:2] == ["hc", "read"]:
+            return CommandOutput(0, state.get("hc_read_tail", "E45: 'readonly' option is set"), "")
         if argv[:3] == ["herdr-app", "do", "space.new"]:
             payload = json.loads(argv[3])
             tid = f"tb{state['next_tab']}"
             state["next_tab"] += 1
             term_id = f"t{state['next_term']}"
             state["next_term"] += 1
+            pane_id = f"p-{term_id}"
+            state["focused_pane"] = pane_id
             state["spaces"] = [
-                {"id": "sp1", "name": payload["name"], "active": True, "tabs": [{"id": tid, "name": payload["tab"], "active": True}]}
+                {
+                    "id": "sp1",
+                    "name": payload["name"],
+                    "active": True,
+                    "tabs": [
+                        {
+                            "id": tid,
+                            "name": payload["tab"],
+                            "active": True,
+                            "terminals": [{"pane": pane_id, "terminal": term_id}],
+                        }
+                    ],
+                }
             ]
-            state["hc_terminals"].append({"address": term_id, "state": "live", "labels": {}, "status": None})
-            return CommandOutput(0, json.dumps({"space": "sp1", "tab": tid, "terminal": term_id}), "")
-        if argv[:3] == ["herdr-app", "do", "tab.new"]:
-            payload = json.loads(argv[3])
-            tid = f"tb{state['next_tab']}"
-            state["next_tab"] += 1
-            term_id = f"t{state['next_term']}"
-            state["next_term"] += 1
-            state["spaces"][0]["tabs"].append({"id": tid, "name": payload["name"], "active": True})
-            state["hc_terminals"].append({"address": term_id, "state": "live", "labels": {}, "status": None})
-            return CommandOutput(0, json.dumps({"tab": tid, "terminal": term_id}), "")
+            state["hc_terminals"].append(
+                {"address": term_id, "state": "live", "labels": {"augment.editor": "vim"}, "foreground": {"name": "zsh"}, "status": None}
+            )
+            return CommandOutput(0, json.dumps({"space": "sp1", "tab": tid, "pane": pane_id, "terminal": term_id}), "")
         if argv[:3] == ["herdr-app", "do", "terminal.open"]:
             term_id = f"t{state['next_term']}"
             state["next_term"] += 1
-            state["hc_terminals"].append({"address": term_id, "state": "live", "labels": {}, "status": {"state": "idle"}})
-            return CommandOutput(0, json.dumps({"pane": f"p-{term_id}", "terminal": term_id}), "")
+            pane_id = f"p-{term_id}"
+            state["focused_pane"] = pane_id
+            state["spaces"][0]["tabs"][0]["terminals"].append({"pane": pane_id, "terminal": term_id})
+            state["hc_terminals"].append(
+                {"address": term_id, "state": "live", "labels": {}, "foreground": {"name": "zsh"}, "status": {"state": "idle"}}
+            )
+            return CommandOutput(0, json.dumps({"pane": pane_id, "terminal": term_id}), "")
+        if argv[:3] == ["herdr-app", "do", "pane.close"]:
+            close_pane = argv[4]
+            for tab in state["spaces"][0]["tabs"]:
+                tab["terminals"] = [e for e in tab["terminals"] if e["pane"] != close_pane]
+            return CommandOutput(0, json.dumps({"ok": True}), "")
         if argv[:3] == ["herdr-app", "do", "tab.close"]:
-            close_id = argv[4]
-            state["spaces"][0]["tabs"] = [t for t in state["spaces"][0]["tabs"] if t["id"] != close_id]
+            state["tab_close_called"] = True
             return CommandOutput(0, json.dumps({"ok": True}), "")
         if argv[:2] == ["hc", "label"]:
             addr = argv[2]
@@ -156,11 +200,27 @@ def test_single_dojo_restarts_coach_and_guards_working(tmp_path: Path, monkeypat
             return CommandOutput(0, "", "")
         return CommandOutput(0, json.dumps({"ok": True}), "")
 
+    return fake_runner
+
+
+def test_single_dojo_preserves_tab_saves_vim_and_guards_working(tmp_path: Path, monkeypatch) -> None:
+    herdr_home = tmp_path / "herdr-app"
+    monkeypatch.setenv("HERDR_APP_HOME", str(herdr_home))
+
+    state: dict = {
+        "layout": "main",
+        "spaces": [],
+        "hc_terminals": [],
+        "next_tab": 1,
+        "next_term": 1,
+    }
+    fake_runner = _make_fake_herdr_runner(state)
+
     with AugmentDB(home=tmp_path / "data") as db:
         q1 = workflow.add_quest(db, question="First question?", title="First Quest")
         q2 = workflow.add_quest(db, question="Second question?", title="Second Quest")
 
-        r1 = open_study_in_herdr(db, q1, runner=fake_runner)
+        r1 = open_study_in_herdr(db, q1, runner=fake_runner, sleep_fn=lambda _: None)
         assert len(state["spaces"][0]["tabs"]) == 1
         assert r1.coach_terminal == "t2"
 
@@ -169,12 +229,20 @@ def test_single_dojo_restarts_coach_and_guards_working(tmp_path: Path, monkeypat
             if t["address"] == r1.coach_terminal:
                 t["status"] = {"state": "working"}
         with pytest.raises(CoachBusyError):
-            open_study_in_herdr(db, q2, runner=fake_runner, force=False)
+            open_study_in_herdr(db, q2, runner=fake_runner, force=False, sleep_fn=lambda _: None)
 
-        # Force switch closes old tab and sweeps old Coach -> strictly <= 1 live Coach & 1 Tab!
-        r2 = open_study_in_herdr(db, q2, runner=fake_runner, force=True)
+        # Force switch saves vim via Esc Esc + ZZ, keeps the SAME dojo tab (never tab.close), and replaces panes
+        r2 = open_study_in_herdr(db, q2, runner=fake_runner, force=True, sleep_fn=lambda _: None)
+        assert not state.get("tab_close_called")
         assert len(state["spaces"][0]["tabs"]) == 1
-        assert state["spaces"][0]["tabs"][0]["id"] == r2.tab_id
+        assert r2.tab_id == r1.tab_id
+        assert (r1.notes_terminal, ["esc", "esc"]) in state["keys_sent"]
+        assert (r1.notes_terminal, ["shift+z", "shift+z"]) in state["keys_sent"]
+
+        # Only the new notes and coach panes remain in the preserved tab
+        remaining_panes = [e["pane"] for e in state["spaces"][0]["tabs"][0]["terminals"]]
+        assert remaining_panes == [r2.notes_pane, r2.coach_pane]
+
         live_coaches = [
             t for t in state["hc_terminals"]
             if t["state"] == "live" and t["labels"].get("augment.role") == "coach"
@@ -182,3 +250,44 @@ def test_single_dojo_restarts_coach_and_guards_working(tmp_path: Path, monkeypat
         assert len(live_coaches) == 1
         assert live_coaches[0]["address"] == r2.coach_terminal
         assert r1.coach_terminal in r2.killed_coaches
+
+
+def test_notes_save_failure_and_unknown_editor_abort_switch(tmp_path: Path, monkeypatch) -> None:
+    herdr_home = tmp_path / "herdr-app"
+    monkeypatch.setenv("HERDR_APP_HOME", str(herdr_home))
+
+    state: dict = {
+        "layout": "augment",
+        "spaces": [],
+        "hc_terminals": [],
+        "next_tab": 1,
+        "next_term": 1,
+    }
+    fake_runner = _make_fake_herdr_runner(state)
+
+    with AugmentDB(home=tmp_path / "data") as db:
+        q1 = workflow.add_quest(db, question="First question?", title="First Quest")
+        q2 = workflow.add_quest(db, question="Second question?", title="Second Quest")
+
+        r1 = open_study_in_herdr(db, q1, runner=fake_runner, sleep_fn=lambda _: None)
+
+        # Case 1: Vim refuses to exit (e.g. readonly file) -> raises NotesSaveError and aborts switch!
+        state["vim_fail_save"] = True
+        with pytest.raises(NotesSaveError, match="readonly"):
+            open_study_in_herdr(db, q2, runner=fake_runner, force=True, sleep_fn=lambda _: None)
+        assert db.get_current_quest_id() == q1.id
+
+        # Case 2: Unrecognized editor (nano) -> raises NotesUnsavedError when force=False
+        state["vim_fail_save"] = False
+        for t in state["hc_terminals"]:
+            if t["address"] == r1.notes_terminal:
+                t["labels"]["augment.editor"] = "nano"
+        with pytest.raises(NotesUnsavedError) as exc_info:
+            open_study_in_herdr(db, q2, runner=fake_runner, force=False, sleep_fn=lambda _: None)
+        assert exc_info.value.editor == "nano"
+        assert db.get_current_quest_id() == q1.id
+
+        # After user confirms (`force=True`), switch proceeds and preserves dojo tab
+        r2 = open_study_in_herdr(db, q2, runner=fake_runner, force=True, sleep_fn=lambda _: None)
+        assert r2.tab_id == r1.tab_id
+        assert db.get_current_quest_id() == q2.id

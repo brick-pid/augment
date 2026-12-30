@@ -113,6 +113,19 @@ def prepare_study(
             raise ValueError("没有可学习的课题，请先运行 `augment add` 添加。")
         quest = picked
 
+    if quest.kind in {QuestKind.GOAL, QuestKind.DOMAIN}:
+        kind_zh = "长期目标" if quest.kind == QuestKind.GOAL else "能力域"
+        children = db.get_children(quest.id)
+        if children:
+            choices = "\n".join(f"  - {c.id}  {c.title}" for c in children[:8])
+            raise ValueError(
+                f"「{quest.title}」({quest.id}) 是{kind_zh}分组节点，不能直接启动 Coach。"
+                f"请从中选择一个具体课题：\n{choices}"
+            )
+        raise ValueError(
+            f"「{quest.title}」({quest.id}) 是{kind_zh}分组节点，请先运行 `augment add --parent {quest.id}` 添加具体课题。"
+        )
+
     # Advance TODO/PARKED into appropriate working state; keep READY/SPLIT/DONE intact unless rework needed.
     rework = bool(db.list_rework_cards(quest_id=quest.id))
     if quest.status == QuestStatus.TODO:

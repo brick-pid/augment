@@ -35,20 +35,26 @@ def test_seed_strictness_and_all_todo_with_refs(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="JSON"):
             ensure_seeded(db, seed_path=bad_seed)
 
-    # Valid built-in seed loads 33 quests, all status == todo, every quest has refs
+    # Valid built-in seed loads 33 quests: 8 container nodes (goal + 7 domains) are `split`, 25 leaf quests are `todo`
     with AugmentDB(home=tmp_path / "ok") as db:
         count = ensure_seeded(db)
         assert count == 33
         assert ensure_seeded(db) == 0
 
         quests = db.list_quests()
-        assert all(q.status == QuestStatus.TODO for q in quests)
+        containers = [q for q in quests if q.kind in {QuestKind.GOAL, QuestKind.DOMAIN}]
+        leaves = [q for q in quests if q.kind == QuestKind.QUEST]
+        assert len(containers) == 8
+        assert len(leaves) == 25
+        assert all(q.status == QuestStatus.SPLIT for q in containers)
+        assert all(q.status == QuestStatus.TODO for q in leaves)
         assert all(len(q.refs) >= 1 for q in quests)
         assert len(db.list_cards()) == 0
 
         snap = json.loads(ui_state_path(tmp_path / "ok").read_text(encoding="utf-8"))
         assert snap["stats"]["total_quests"] == 33
-        assert snap["stats"]["todo_quests"] == 33
+        assert snap["stats"]["split_quests"] == 8
+        assert snap["stats"]["todo_quests"] == 25
         assert snap["stats"]["total_cards"] == 0
         assert snap["today_recommended_quest_id"] == "react-vs-cot"
 
@@ -79,6 +85,8 @@ def test_state_transition_table_legal_and_illegal() -> None:
         validate_transition(QuestStatus.SPLIT, QuestStatus.READY, allow_system_ready=False)
     with pytest.raises(ValueError, match="不允许"):
         validate_transition(QuestStatus.TODO, QuestStatus.DONE)
+    with pytest.raises(ValueError, match="不允许"):
+        validate_transition(QuestStatus.TODO, QuestStatus.READY, allow_system_ready=True)
     with pytest.raises(ValueError, match="不允许"):
         validate_transition(QuestStatus.SPLIT, QuestStatus.DONE)
     with pytest.raises(ValueError, match="不允许"):
@@ -230,3 +238,43 @@ def test_card_quality_gate_rework_and_study_duration(tmp_path: Path) -> None:
         # Workspace quest.md includes refs
         qdir = ensure_quest_workspace(db, "info-bottleneck")
         assert "Tishby" in (qdir / "quest.md").read_text(encoding="utf-8")
+
+
+def test_coach_instructions_enforce_confirm_and_readonly_notes(tmp_path: Path) -> None:
+    from augment.coach import build_coach_argv
+
+    with AugmentDB(home=tmp_path) as db:
+        ensure_seeded(db)
+        q = db.get_quest("react-vs-cot")
+        assert q is not None
+        instructions = render_coach_instructions(db, q)
+        assert "augment _coach" in instructions
+        assert "确认" in instructions
+        assert "严禁编辑 `notes.md`" in instructions
+        assert "notes.md" in instructions and "绝不修改" in instructions
+        # Auto mode preserved on default agy launch
+        argv = build_coach_argv(db, q, agent="agy", platform="darwin")
+        assert "agy" in argv[2] and "-i" in argv[2]
+
+
+def test_migration_todo_with_children_to_split_and_study_rejects_groups(tmp_path: Path) -> None:
+    # Seed DB, then manually regress root & agent-loop back to `todo` to simulate v0.3.0 DB
+    with AugmentDB(home=tmp_path) as db:
+        ensure_seeded(db)
+        db.conn.execute("UPDATE quests SET status = 'todo' WHERE id IN ('root', 'agent-loop')")
+        db.conn.commit()
+
+    # Re-opening DB triggers one-time migration: any `todo` node with children becomes `split`
+    with AugmentDB(home=tmp_path) as db:
+        assert db.get_quest("root").status == QuestStatus.SPLIT  # type: ignore[union-attr]
+        assert db.get_quest("agent-loop").status == QuestStatus.SPLIT  # type: ignore[union-attr]
+        assert db.get_quest("react-vs-cot").status == QuestStatus.TODO  # type: ignore[union-attr]
+
+        # `prepare_study` must reject goal and domain nodes with child suggestions
+        with pytest.raises(ValueError, match="长期目标") as exc_root:
+            workflow.prepare_study(db, "root")
+        assert "agent-loop" in str(exc_root.value)
+
+        with pytest.raises(ValueError, match="能力域") as exc_dom:
+            workflow.prepare_study(db, "agent-loop")
+        assert "react-vs-cot" in str(exc_dom.value)

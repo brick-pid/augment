@@ -15,7 +15,7 @@ def _platform(platform: str | None = None) -> str:
 
 
 def augment_home(*, platform: str | None = None) -> Path:
-    """Return Augment runtime data directory across macOS, Linux, and Windows."""
+    """Return Augment runtime data directory for macOS and Windows."""
     env = os.environ.get("AUGMENT_HOME")
     if env:
         return Path(env).expanduser().resolve()
@@ -24,9 +24,7 @@ def augment_home(*, platform: str | None = None) -> Path:
         local_appdata = os.environ.get("LOCALAPPDATA")
         base = Path(local_appdata) if local_appdata else (Path.home() / "AppData" / "Local")
         return (base / "augment").resolve()
-    xdg_data = os.environ.get("XDG_DATA_HOME")
-    base = Path(xdg_data).expanduser() if xdg_data else (Path.home() / ".local" / "share")
-    return (base / "augment").resolve()
+    return (Path.home() / ".local" / "share" / "augment").resolve()
 
 
 def db_path(home: Path | None = None) -> Path:
@@ -97,7 +95,7 @@ def herdr_assets_dir(source_root: Path | None = None) -> Iterator[Path]:
 
 
 def herdr_app_home(*, platform: str | None = None) -> Path:
-    """Return Herdr desktop app configuration directory across macOS, Linux, and Windows."""
+    """Return Herdr desktop app configuration directory for macOS and Windows."""
     env = os.environ.get("HERDR_APP_HOME")
     if env:
         return Path(env).expanduser().resolve()
@@ -109,9 +107,4 @@ def herdr_app_home(*, platform: str | None = None) -> Path:
         if dot_config.exists() and not roaming.exists():
             return dot_config.resolve()
         return roaming.resolve()
-    xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
-    if xdg_cfg:
-        xdg_candidate = Path(xdg_cfg).expanduser() / "herdr-app"
-        if xdg_candidate.exists():
-            return xdg_candidate.resolve()
     return (Path.home() / ".config" / "herdr-app").resolve()

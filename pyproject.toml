@@ -1,7 +1,7 @@
 [project]
 name = "augment"
-version = "0.3.0"
-description = "Cross-platform algorithmic thinking dojo running on Herdr (macOS, Linux, Windows)"
+version = "0.4.0"
+description = "Algorithmic thinking dojo running on Herdr (macOS and Windows)"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"

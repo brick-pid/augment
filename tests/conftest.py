@@ -15,6 +15,7 @@ def _isolate_test_homes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     herdr_dir = tmp_path / "herdr-home"
     monkeypatch.setenv("AUGMENT_HOME", str(aug_dir))
     monkeypatch.setenv("HERDR_APP_HOME", str(herdr_dir))
+    monkeypatch.setenv("AUGMENT_AI_OFFLINE", "1")
     # Verify real user directory is never targeted.
     real_default = (Path.home() / ".local" / "share" / "augment").resolve()
     assert Path(os.environ["AUGMENT_HOME"]).resolve() != real_default

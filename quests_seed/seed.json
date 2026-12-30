@@ -5,7 +5,7 @@
       "id": "root",
       "parent_id": null,
       "kind": "goal",
-      "status": "todo",
+      "status": "split",
       "title": "Agent 与 Harness 的算法思想",
       "question": "为什么现代 LLM Agent 与 Harness 会演化出循环规划、上下文工程、记忆检索、多 Agent 协作、测试时计算与评测校准这套机制？去掉其中任意一环时系统会在什么场景下失效？",
       "refs": [
@@ -17,7 +17,7 @@
       "id": "agent-loop",
       "parent_id": "root",
       "kind": "domain",
-      "status": "todo",
+      "status": "split",
       "title": "Agent 循环与规划",
       "question": "为什么单步生成在长程任务中容易崩坏？ReAct、Reflexion、Tree of Thoughts 与 LATS 分别用什么反馈与搜索机制弥补，又在什么预算条件下失效？",
       "refs": [
@@ -62,7 +62,7 @@
       "id": "context-eng",
       "parent_id": "root",
       "kind": "domain",
-      "status": "todo",
+      "status": "split",
       "title": "上下文工程",
       "question": "为什么把所有信息直接堆进长上下文窗口仍会导致推理退化？压缩摘要、渐进式披露与子 Agent 隔离各自在什么条件下有效或失效？",
       "refs": [
@@ -107,7 +107,7 @@
       "id": "memory-rag",
       "parent_id": "root",
       "kind": "domain",
-      "status": "todo",
+      "status": "split",
       "title": "记忆与检索",
       "question": "为什么外部记忆与检索系统不能只靠单一向量搜索？写入整合、BM25、HNSW、RRF 与多跳检索各自补足什么失效模式？",
       "refs": [
@@ -174,7 +174,7 @@
       "id": "tools-multiagent",
       "parent_id": "root",
       "kind": "domain",
-      "status": "todo",
+      "status": "split",
       "title": "工具与多 Agent 协作",
       "question": "为什么工具规模扩大与多 Agent 协作后，系统吞吐和可靠性往往不升反降？路由、容错、编排与投票各自的边界在哪里？",
       "refs": [
@@ -230,7 +230,7 @@
       "id": "test-time-compute",
       "parent_id": "root",
       "kind": "domain",
-      "status": "todo",
+      "status": "split",
       "title": "测试时计算与验证",
       "question": "为什么把算力从训练期挪到推理期能换来准确率跃升？Self-consistency、Best-of-N 与 Verifier 各自的收益上限受什么假设制约？",
       "refs": [
@@ -264,7 +264,7 @@
       "id": "eval-pref",
       "parent_id": "root",
       "kind": "domain",
-      "status": "todo",
+      "status": "split",
       "title": "评测与偏好",
       "question": "为什么缺乏可靠评测的 Agent 迭代会退化为盲改？LLM-as-Judge 校准、Bradley–Terry 与轨迹评测各自会遭遇什么测量失真？",
       "refs": [
@@ -310,7 +310,7 @@
       "id": "theory",
       "parent_id": "root",
       "kind": "domain",
-      "status": "todo",
+      "status": "split",
       "title": "理论基础",
       "question": "为什么信息论、贝叶斯推断、Bandit、搜索算法与博弈论能为看似零散的 Agent 技巧提供统一的分析框架？直接套用经典假设时会在哪失效？",
       "refs": [

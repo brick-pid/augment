@@ -153,6 +153,9 @@ def cmd_add(
     parent: Annotated[Optional[str], typer.Option("--parent", "-p", help="父课题 ID")] = None,
     title: Annotated[Optional[str], typer.Option("--title", "-t", help="简短标题")] = None,
     goal: Annotated[bool, typer.Option("--goal", "-g", help="作为顶层长期目标添加")] = False,
+    auto_parent: Annotated[bool, typer.Option("--auto", "-a", help="用 AI 自动选择最合适的父节点")] = False,
+    no_ai: Annotated[bool, typer.Option("--no-ai", help="禁用交互式 AI 父节点推荐")] = False,
+    model: Annotated[Optional[str], typer.Option("--model", help="AI 推荐模型（默认 helium，可选 neon）")] = None,
     quest_id: Annotated[Optional[str], typer.Option("--id", help="自定义课题 ID")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="输出 JSON")] = False,
 ) -> None:
@@ -160,12 +163,46 @@ def cmd_add(
     from augment import workflow
 
     with _open_db() as db:
+        chosen_parent = parent
+        chosen_title = title
+        picked_reason: str | None = None
+
+        if not goal and chosen_parent is None and not no_ai:
+            should_suggest = auto_parent
+            if not should_suggest and not as_json and sys.stdin.isatty():
+                from augment.ai import load_google_api_key
+
+                key, _ = load_google_api_key(db.home)
+                should_suggest = key is not None
+
+            if should_suggest:
+                from augment.ai import suggest_parent
+
+                suggestion = suggest_parent(db, question, model=model)
+                if suggestion.recommendations:
+                    if auto_parent or as_json or not sys.stdin.isatty():
+                        top = suggestion.recommendations[0]
+                        chosen_parent = top.parent_id
+                        picked_reason = top.reason
+                    else:
+                        tag = f"AI · {suggestion.model}" if suggestion.source == "ai" else "本地匹配"
+                        typer.echo(f"✦ 推荐父节点（{tag}）：")
+                        for idx, rec in enumerate(suggestion.recommendations, start=1):
+                            typer.echo(f"  {idx}. [{rec.parent_id}] {rec.title} — {rec.reason}")
+                        raw_choice = typer.prompt("选择父节点编号或 ID（回车选 1）", default="1").strip()
+                        if raw_choice.isdigit() and 1 <= int(raw_choice) <= len(suggestion.recommendations):
+                            picked = suggestion.recommendations[int(raw_choice) - 1]
+                            chosen_parent = picked.parent_id
+                            picked_reason = picked.reason
+                        elif raw_choice:
+                            chosen_parent = raw_choice
+
         try:
             quest = workflow.add_quest(
                 db,
                 question=question,
-                parent_ref=parent,
-                title=title,
+                parent_ref=chosen_parent,
+                title=chosen_title,
                 goal=goal,
                 quest_id=quest_id,
             )
@@ -182,7 +219,10 @@ def cmd_add(
 
         parent_label = quest.parent_id or "顶层长期目标"
         typer.echo(f"✓ 已添加课题 [{quest.id}] {quest.title}")
-        typer.echo(f"  父节点: {parent_label}")
+        if picked_reason:
+            typer.echo(f"  父节点: {parent_label}（{picked_reason}）")
+        else:
+            typer.echo(f"  父节点: {parent_label}")
         typer.echo(f"  目录: {quest_dir(quest.id, db.home)}")
 
 
@@ -197,7 +237,7 @@ def cmd_study(
 ) -> None:
     """进入练功房学习；不带 id 继续上次。"""
     from augment import workflow
-    from augment.herdr import CoachBusyError, HerdrError, open_study_in_herdr
+    from augment.herdr import CoachBusyError, HerdrError, NotesSaveError, NotesUnsavedError, open_study_in_herdr
 
     with _open_db() as db:
         try:
@@ -238,6 +278,48 @@ def cmd_study(
                     else:
                         _echo_err(str(exc))
                     raise typer.Exit(2) from exc
+            except NotesUnsavedError as exc:
+                if not as_json and sys.stdin.isatty():
+                    if typer.confirm(f"检测到 {exc.editor} 正在编辑 notes.md，请确认已保存后再继续切换？", default=False):
+                        launch_info = open_study_in_herdr(db, quest, agent=agent, open_lab=lab, force=True)
+                    else:
+                        typer.echo("已取消切换。")
+                        raise typer.Exit(0) from exc
+                else:
+                    if as_json:
+                        typer.echo(
+                            json.dumps(
+                                {
+                                    "ok": False,
+                                    "unsaved_editor": exc.editor,
+                                    "notes_terminal": exc.notes_terminal,
+                                    "quest_id": quest.id,
+                                    "error": str(exc),
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
+                    else:
+                        _echo_err(str(exc))
+                    raise typer.Exit(3) from exc
+            except NotesSaveError as exc:
+                if as_json:
+                    typer.echo(
+                        json.dumps(
+                            {
+                                "ok": False,
+                                "save_failed": True,
+                                "editor": exc.editor,
+                                "notes_terminal": exc.notes_terminal,
+                                "quest_id": quest.id,
+                                "error": str(exc),
+                            },
+                            ensure_ascii=False,
+                        )
+                    )
+                else:
+                    _echo_err(str(exc))
+                raise typer.Exit(1) from exc
             except HerdrError as exc:
                 if as_json:
                     typer.echo(json.dumps({"ok": False, "quest_id": quest.id, "error": str(exc)}, ensure_ascii=False))
@@ -256,6 +338,7 @@ def cmd_study(
                 {
                     "space_id": launch_info.space_id,
                     "tab_id": launch_info.tab_id,
+                    "notes_terminal": launch_info.notes_terminal,
                     "coach_terminal": launch_info.coach_terminal,
                     "killed_coaches": launch_info.killed_coaches,
                 }
@@ -644,6 +727,23 @@ def api_state() -> None:
     with _open_db() as db:
         db.export_ui_state()
         typer.echo(db.build_ui_state().model_dump_json())
+
+
+@api_app.command("suggest-parent")
+def api_suggest_parent(
+    question: Annotated[str, typer.Argument(help="新课题核心问题")],
+    model: Annotated[Optional[str], typer.Option("--model", help="模型名称或别名（默认 helium，可选 neon）")] = None,
+) -> None:
+    """智能推荐最适合挂载的 1–3 个父节点（Gemini 4 Helium/Neon，无 Key 时自动本地匹配）。"""
+    from augment.ai import suggest_parent
+
+    with _open_db() as db:
+        try:
+            result = suggest_parent(db, question, model=model)
+        except ValueError as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        typer.echo(result.model_dump_json())
 
 
 @api_app.command("due")

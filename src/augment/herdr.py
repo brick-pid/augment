@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,10 @@ AUGMENT_SPACE_NAME = "Augment"
 AUGMENT_DOJO_TAB_NAME = "练功房"
 AUGMENT_MODS = ("augment-map", "augment-add", "augment-review")
 
+_VIM_EDITORS = frozenset({"vim", "nvim", "vi"})
+_KNOWN_SHELLS = frozenset({"", "zsh", "bash", "sh", "fish", "pwsh", "powershell", "cmd", "shell"})
+_VIM_ERROR_RE = re.compile(r"\bE\d+:|readonly|Can't open file|No write since last change", re.IGNORECASE)
+
 
 class HerdrError(RuntimeError):
     """Raised when a herdr-app or hc operation fails."""
@@ -34,6 +39,26 @@ class CoachBusyError(HerdrError):
     def __init__(self, coach_terminal: str, message: str = "Coach 正在回答中，请确认后再切换课题。") -> None:
         super().__init__(message)
         self.coach_terminal = coach_terminal
+
+
+class NotesSaveError(HerdrError):
+    """Raised when auto-saving notes.md before switching quests fails."""
+
+    def __init__(self, notes_terminal: str, editor: str, detail: str = "") -> None:
+        suffix = f"（{detail}）" if detail else ""
+        super().__init__(f"自动保存 {editor} 中的 notes.md 失败，已中止切换课题{suffix}。")
+        self.notes_terminal = notes_terminal
+        self.editor = editor
+        self.detail = detail
+
+
+class NotesUnsavedError(HerdrError):
+    """Raised when an unrecognized editor is open in the notes pane and requires user confirmation."""
+
+    def __init__(self, notes_terminal: str, editor: str) -> None:
+        super().__init__(f"检测到 {editor} 正在编辑 notes.md，请先保存后再切换课题。")
+        self.notes_terminal = notes_terminal
+        self.editor = editor
 
 
 @dataclass
@@ -148,14 +173,7 @@ def _launch_herdr_app(*, platform: str | None = None) -> None:
         )
         return
 
-    if not herdr_bin:
-        raise HerdrError("未找到 herdr-app，请先从 https://herdr.dev 安装 Herdr 桌面版。")
-    subprocess.Popen(
-        [herdr_bin],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    raise HerdrError(f"当前平台 {plat} 不在支持列表中，Augment 目前仅支持 macOS 和 Windows。")
 
 
 def ensure_herdr_running(
@@ -377,20 +395,44 @@ def ensure_herdr_mods_up_to_date(
     return False
 
 
-def _list_hc_augment_terminals(runner: RunnerFn) -> list[dict[str, Any]]:
-    out = runner(["hc", "ls", "--json"])
+def _list_hc_terminals_by_role(role: str, runner: RunnerFn, *, include_all: bool = False) -> list[dict[str, Any]]:
+    """Query `hc ls --label augment.role=<role> --json` and hydrate full details via `hc get`."""
+    argv = ["hc", "ls"]
+    if include_all:
+        argv.append("--all")
+    argv.extend(["--label", f"augment.role={role}", "--json"])
+    out = runner(argv)
     if out.returncode != 0 or not out.stdout.strip():
         return []
     try:
         data = json.loads(out.stdout)
     except json.JSONDecodeError:
         return []
-    terms = data.get("terminals") or []
     result: list[dict[str, Any]] = []
-    for t in terms:
-        labels = t.get("labels") or {}
-        if isinstance(labels, dict) and labels.get("augment.role") in {"coach", "notes", "lab"}:
-            result.append(t)
+    for item in data.get("terminals") or []:
+        addr = str(item.get("address") or "")
+        if not addr:
+            continue
+        detail = _get_hc_terminal(addr, runner)
+        if detail is not None:
+            result.append(detail)
+        else:
+            # Fallback if detail fetch fails
+            merged = dict(item)
+            merged.setdefault("labels", {"augment.role": role})
+            result.append(merged)
+    return result
+
+
+def _list_hc_augment_terminals(runner: RunnerFn) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    result: list[dict[str, Any]] = []
+    for role, include_all in (("coach", True), ("notes", False), ("lab", False)):
+        for term in _list_hc_terminals_by_role(role, runner, include_all=include_all):
+            addr = str(term.get("address") or "")
+            if addr and addr not in seen:
+                seen.add(addr)
+                result.append(term)
     return result
 
 
@@ -415,6 +457,117 @@ def _find_augment_space(ls_data: dict[str, Any], saved_space_id: str | None) -> 
     return None
 
 
+def _find_dojo_tab(space: dict[str, Any], saved_tab_id: str | None) -> dict[str, Any] | None:
+    tabs = space.get("tabs") or []
+    if saved_tab_id:
+        for tab in tabs:
+            if tab.get("id") == saved_tab_id:
+                return tab
+    for tab in tabs:
+        if tab.get("name") == AUGMENT_DOJO_TAB_NAME:
+            return tab
+    return tabs[0] if tabs else None
+
+
+def _normalize_proc_name(raw: str | None) -> str:
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    name = text.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    return name
+
+
+def _get_hc_terminal(address: str, runner: RunnerFn) -> dict[str, Any] | None:
+    out = runner(["hc", "get", address, "--json"])
+    if out.returncode != 0 or not out.stdout.strip():
+        return None
+    try:
+        return json.loads(out.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
+def _detect_active_editor(term_info: dict[str, Any]) -> str | None:
+    """Return active editor basename if a notes terminal is currently running an editor, else None."""
+    if term_info.get("state") != "live":
+        return None
+    fg = term_info.get("foreground") or {}
+    fg_name = _normalize_proc_name(fg.get("name") if isinstance(fg, dict) else str(fg))
+    labels = term_info.get("labels") or {}
+    label_ed = _normalize_proc_name(labels.get("augment.editor") if isinstance(labels, dict) else None)
+
+    if fg_name and fg_name not in _KNOWN_SHELLS:
+        return fg_name
+    if label_ed and label_ed not in _KNOWN_SHELLS:
+        return label_ed
+    return None
+
+
+def _save_notes_before_switch(
+    notes_terminals: list[str],
+    *,
+    force: bool = False,
+    runner: RunnerFn = default_runner,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> list[str]:
+    """Ensure unsaved notes.md buffers are safely written before replacing the notes pane.
+
+    - Vim / Neovim / Vi: send Esc Esc then ZZ (`shift+z shift+z`) via `hc keys` (avoiding bracketed paste),
+      then poll until the editor exits cleanly; raise NotesSaveError if save fails.
+    - Other unrecognized editors: raise NotesUnsavedError unless `force=True`.
+    - Returns the list of terminal addresses that were auto-saved.
+    """
+    saved: list[str] = []
+    seen: set[str] = set()
+    for addr in notes_terminals:
+        if not addr or addr in seen:
+            continue
+        seen.add(addr)
+        info = _get_hc_terminal(addr, runner)
+        if not info:
+            continue
+        editor = _detect_active_editor(info)
+        if not editor:
+            continue
+
+        if editor in _VIM_EDITORS:
+            esc = runner(["hc", "keys", addr, "esc", "esc"])
+            if esc.returncode != 0:
+                detail = (esc.stderr or esc.stdout).strip()
+                raise NotesSaveError(addr, editor, detail or "无法向编辑器发送 Esc")
+            sleep_fn(0.12)
+            zz = runner(["hc", "keys", addr, "shift+z", "shift+z"])
+            if zz.returncode != 0:
+                detail = (zz.stderr or zz.stdout).strip()
+                raise NotesSaveError(addr, editor, detail or "无法向编辑器发送保存退出指令")
+
+            exited = False
+            for _ in range(15):
+                sleep_fn(0.1)
+                after = _get_hc_terminal(addr, runner)
+                if after is None or after.get("state") != "live" or _detect_active_editor(after) is None:
+                    exited = True
+                    break
+            if not exited:
+                tail_out = runner(["hc", "read", addr, "--lines", "6"])
+                tail_lines = [ln.strip() for ln in (tail_out.stdout or "").splitlines() if ln.strip()]
+                detail = ""
+                for ln in reversed(tail_lines):
+                    if _VIM_ERROR_RE.search(ln):
+                        detail = ln
+                        break
+                if not detail and tail_lines:
+                    detail = tail_lines[-1][:80]
+                raise NotesSaveError(addr, editor, detail or "编辑器未退出，可能存在未保存的多缓冲区或只读限制")
+            saved.append(addr)
+        else:
+            if not force:
+                raise NotesUnsavedError(addr, editor)
+    return saved
+
+
 def _sweep_extra_coaches(keep_address: str | None, runner: RunnerFn) -> list[str]:
     """Kill and remove any leftover Augment Coach hc terminals other than keep_address."""
     killed: list[str] = []
@@ -430,6 +583,19 @@ def _sweep_extra_coaches(keep_address: str | None, runner: RunnerFn) -> list[str
     return killed
 
 
+def _cleanup_replaced_terminals(old_terminals: list[str], keep: set[str], runner: RunnerFn) -> None:
+    """Clean up detached hc terminals whose panes were just replaced."""
+    for addr in old_terminals:
+        if not addr or addr in keep:
+            continue
+        info = _get_hc_terminal(addr, runner)
+        if info is None:
+            continue
+        if info.get("state") == "live":
+            runner(["hc", "kill", addr])
+        runner(["hc", "rm", addr])
+
+
 def open_study_in_herdr(
     db: AugmentDB,
     quest: Quest,
@@ -439,14 +605,18 @@ def open_study_in_herdr(
     force: bool = False,
     runner: RunnerFn = default_runner,
     platform: str | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> StudyLaunchResult:
-    """Single-Dojo switch: one Augment space, one '练功房' tab, at most one live Coach globally."""
+    """Single-Dojo switch: one Augment space, one preserved '练功房' tab, at most one live Coach globally.
+
+    Protects unsaved notes.md edits before replacing panes and never closes the dojo tab.
+    """
     ensure_herdr_mods_up_to_date()
     qdir = ensure_quest_workspace(db, quest.id)
     coach_name = normalize_agent_name(agent or db.get_coach_agent())
     sync_coach_instructions(db, quest, agent=coach_name)
 
-    # Check if an existing Coach is actively working before interrupting it.
+    # 1. Guard: refuse to interrupt a working Coach unless confirmed (`force=True`).
     existing_terms = _list_hc_augment_terminals(runner)
     if not force:
         for t in existing_terms:
@@ -454,17 +624,30 @@ def open_study_in_herdr(
             if labels.get("augment.role") == "coach" and _terminal_is_working(t):
                 raise CoachBusyError(str(t.get("address") or ""))
 
+    # 2. Protect notes.md BEFORE touching any pane or closing anything.
+    live_notes_terms = [
+        str(t.get("address") or "")
+        for t in existing_terms
+        if t.get("state") == "live" and (t.get("labels") or {}).get("augment.role") == "notes"
+    ]
+    saved_notes_term = db.get_meta("herdr_notes_terminal")
+    if saved_notes_term and saved_notes_term not in live_notes_terms:
+        live_notes_terms.append(saved_notes_term)
+    _save_notes_before_switch(live_notes_terms, force=force, runner=runner, sleep_fn=sleep_fn)
+
     status = ensure_herdr_running(runner=runner, platform=platform)
     if status.get("layout") != AUGMENT_LAYOUT_NAME:
         _run_json(["herdr-app", "do", "layout.switch", "--name", AUGMENT_LAYOUT_NAME], runner=runner)
 
     ls_data = _run_json(["herdr-app", "ls"], runner=runner)
     saved_space_id = db.get_meta("herdr_space_id")
+    saved_tab_id = db.get_meta("herdr_dojo_tab_id")
     space = _find_augment_space(ls_data, saved_space_id)
-    old_tab_ids: list[str] = []
 
     notes_argv = build_notes_argv(quest, db.home, platform=platform)
     coach_argv = build_coach_argv(db, quest, agent=coach_name, platform=platform)
+    old_panes: list[str] = []
+    old_terminals: list[str] = []
 
     if space is None:
         created = _run_json(
@@ -491,38 +674,84 @@ def open_study_in_herdr(
     else:
         space_id = str(space["id"])
         db.set_meta("herdr_space_id", space_id)
-        old_tab_ids = [str(t["id"]) for t in (space.get("tabs") or []) if t.get("id")]
         if not space.get("active"):
             _run_json(["herdr-app", "do", "space.select", "--id", space_id], runner=runner)
-        created = _run_json(
-            [
-                "herdr-app",
-                "do",
-                "tab.new",
-                json.dumps(
-                    {
-                        "space": space_id,
-                        "name": AUGMENT_DOJO_TAB_NAME,
-                        "folder": str(qdir),
-                        "argv": notes_argv,
-                    }
-                ),
-            ],
-            runner=runner,
-        )
-        tab_id = str(created["tab"])
-        notes_pane = str(created.get("pane") or "")
-        notes_terminal = str(created.get("terminal") or "")
 
+        dojo_tab = _find_dojo_tab(space, saved_tab_id)
+        existing_entries = (dojo_tab.get("terminals") or []) if dojo_tab else []
+        old_panes = [str(item["pane"]) for item in existing_entries if item.get("pane")]
+        old_terminals = [str(item["terminal"]) for item in existing_entries if item.get("terminal")]
+
+        if dojo_tab is not None and old_panes:
+            # Preserve the existing '练功房' tab: open new notes & Coach panes in it, then close old panes.
+            tab_id = str(dojo_tab["id"])
+            if not dojo_tab.get("active"):
+                _run_json(["herdr-app", "do", "tab.select", "--id", tab_id], runner=runner)
+            if dojo_tab.get("name") != AUGMENT_DOJO_TAB_NAME:
+                runner(["herdr-app", "do", "tab.rename", "--id", tab_id, "--name", AUGMENT_DOJO_TAB_NAME])
+
+            runner(["herdr-app", "do", "pane.focus", "--pane", old_panes[-1]])
+            notes_created = _run_json(
+                [
+                    "herdr-app",
+                    "do",
+                    "terminal.open",
+                    json.dumps(
+                        {
+                            "place": "right",
+                            "folder": str(qdir),
+                            "name": f"notes.md · {quest.id}",
+                            "argv": notes_argv,
+                        }
+                    ),
+                ],
+                runner=runner,
+            )
+            notes_pane = str(notes_created.get("pane") or "")
+            notes_terminal = str(notes_created.get("terminal") or "")
+        else:
+            created = _run_json(
+                [
+                    "herdr-app",
+                    "do",
+                    "tab.new",
+                    json.dumps(
+                        {
+                            "space": space_id,
+                            "name": AUGMENT_DOJO_TAB_NAME,
+                            "folder": str(qdir),
+                            "argv": notes_argv,
+                        }
+                    ),
+                ],
+                runner=runner,
+            )
+            tab_id = str(created["tab"])
+            notes_pane = str(created.get("pane") or "")
+            notes_terminal = str(created.get("terminal") or "")
+
+    if not notes_pane or not notes_terminal:
+        ls_after = _run_json(["herdr-app", "ls"], runner=runner)
+        sp_after = _find_augment_space(ls_after, space_id)
+        if sp_after:
+            tb_after = _find_dojo_tab(sp_after, tab_id)
+            if tb_after:
+                entries = tb_after.get("terminals") or []
+                if entries:
+                    if not notes_pane:
+                        notes_pane = str(entries[-1].get("pane") or "")
+                    if not notes_terminal:
+                        notes_terminal = str(entries[-1].get("terminal") or "")
     if not notes_pane:
         st_after = herdr_status(runner) or {}
         notes_pane = str(st_after.get("focused_pane") or "")
     if notes_pane:
         runner(["herdr-app", "do", "pane.rename", "--pane", notes_pane, "--name", f"notes.md · {quest.id}"])
+        runner(["herdr-app", "do", "pane.focus", "--pane", notes_pane])
     if notes_terminal:
         runner(["hc", "label", notes_terminal, "augment.role=notes", f"augment.quest={quest.id}"])
 
-    # Open Coach pane on the right (always fresh for the current quest & status).
+    # Open Coach pane to the right of the new notes pane.
     coach_created = _run_json(
         [
             "herdr-app",
@@ -548,6 +777,7 @@ def open_study_in_herdr(
 
     # Optionally open a lab/ shell beneath notes.md.
     lab_pane: str | None = None
+    lab_terminal: str | None = None
     if open_lab and notes_pane:
         runner(["herdr-app", "do", "pane.focus", "--pane", notes_pane])
         lab_dir = quest_dir(quest.id, db.home) / "lab"
@@ -562,21 +792,28 @@ def open_study_in_herdr(
             runner=runner,
         )
         lab_pane = str(lab_created.get("pane") or "") or None
+        lab_terminal = str(lab_created.get("terminal") or "") or None
         if lab_pane:
             runner(["herdr-app", "do", "pane.rename", "--pane", lab_pane, "--name", "lab/"])
+        if lab_terminal:
+            runner(["hc", "label", lab_terminal, "augment.role=lab", f"augment.quest={quest.id}"])
 
-    # Close every previous tab in the Augment space so only a single '练功房' tab remains.
-    for old_id in old_tab_ids:
-        if old_id != tab_id:
-            runner(["herdr-app", "do", "tab.close", "--id", old_id, "--confirmed", "true"])
+    # Close ONLY the previous panes inside the preserved '练功房' tab (never closing the tab itself).
+    keep_panes = {p for p in (notes_pane, coach_pane, lab_pane) if p}
+    for old_pane in old_panes:
+        if old_pane not in keep_panes:
+            runner(["herdr-app", "do", "pane.close", "--pane", old_pane])
 
-    # Guarantee globally at most 1 live Augment Coach terminal in herdr-core.
+    # Sweep extra Coaches and clean up replaced pane terminals so no ghost shells/Coaches remain.
     killed_coaches = _sweep_extra_coaches(coach_terminal or None, runner)
+    keep_terms = {t for t in (notes_terminal, coach_terminal, lab_terminal) if t}
+    _cleanup_replaced_terminals(old_terminals, keep_terms, runner)
 
     if coach_pane:
         runner(["herdr-app", "do", "pane.focus", "--pane", coach_pane])
 
     db.set_meta("herdr_dojo_tab_id", tab_id)
+    db.set_meta("herdr_notes_terminal", notes_terminal or None)
     db.set_meta("herdr_coach_terminal", coach_terminal or None)
     db.set_current_quest_id(quest.id, sync_ui=True)
     return StudyLaunchResult(

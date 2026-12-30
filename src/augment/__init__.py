@@ -1,3 +1,3 @@
-"""Augment: Cross-platform algorithmic thinking dojo running on Herdr."""
+"""Augment: Algorithmic thinking dojo running on Herdr (macOS and Windows)."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

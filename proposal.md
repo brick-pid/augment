@@ -3,6 +3,7 @@
 > **定位**：运行在 Herdr 上的算法思想练功房
 > **范围**：Agent 与 Harness 的算法思想，以及信息论等理论基础。不涉及训练和 Infra
 > **形态**：Python 命令行 + Herdr 桌面版 Layout 与 Mod
+> **平台**：macOS、Windows
 
 ## 1. 为什么做
 

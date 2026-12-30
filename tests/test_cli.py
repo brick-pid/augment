@@ -30,12 +30,20 @@ def test_cli_coach_status_removed() -> None:
 def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AUGMENT_HOME", str(tmp_path))
 
-    # 1. Default status command seeds DB with all todo
+    # 1. Default status command seeds DB: 8 split containers + 25 todo leaf quests
     res = runner.invoke(app, ["--json"])
     assert res.exit_code == 0, res.output
     state = json.loads(res.output)
     assert state["stats"]["total_quests"] == 33
-    assert state["stats"]["todo_quests"] == 33
+    assert state["stats"]["split_quests"] == 8
+    assert state["stats"]["todo_quests"] == 25
+
+    # Study on a domain or goal container must fail cleanly with child suggestions
+    bad_study = runner.invoke(app, ["study", "agent-loop", "--no-herdr", "--json"])
+    assert bad_study.exit_code == 1
+    bad_payload = json.loads(bad_study.output)
+    assert bad_payload["ok"] is False
+    assert "react-vs-cot" in bad_payload["error"]
 
     # 2. Add a real quest -> readable slug ID
     res = runner.invoke(

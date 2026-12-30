@@ -59,7 +59,7 @@ LEGACY_STATUS_MAP: dict[str, QuestStatus] = {
 # Single source of truth for all legal Quest status transitions.
 # Transitions into READY are system-computed only (`allow_system_ready=True`).
 ALLOWED_TRANSITIONS: dict[QuestStatus, frozenset[QuestStatus]] = {
-    QuestStatus.TODO: frozenset({QuestStatus.ACTIVE, QuestStatus.SPLIT, QuestStatus.READY, QuestStatus.PARKED}),
+    QuestStatus.TODO: frozenset({QuestStatus.ACTIVE, QuestStatus.SPLIT, QuestStatus.PARKED}),
     QuestStatus.ACTIVE: frozenset({QuestStatus.SPLIT, QuestStatus.DONE, QuestStatus.PARKED}),
     QuestStatus.SPLIT: frozenset({QuestStatus.READY, QuestStatus.PARKED}),
     QuestStatus.READY: frozenset({QuestStatus.DONE, QuestStatus.SPLIT, QuestStatus.PARKED}),
