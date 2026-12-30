@@ -526,7 +526,7 @@ def build_notes_argv(
     if plat.startswith("win"):
         ps = _windows_shell()
         prefix = _windows_env_prefix(home)
-        title_line = _ps_quote(f"=== Augment 练功房: [{quest.id}] {quest.title} ===")
+        title_line = _ps_quote(f"=== Augment: [{quest.id}] {quest.title} ===")
         hint_line = _ps_quote("退出编辑器后可直接在此运行 lab\\ 下的 Python 实验。")
         emacs_helper_ps = _ps_quote(str(emacs_helper))
         ed_select = (
@@ -562,7 +562,7 @@ def build_notes_argv(
     shell = _posix_shell()
     prefix = _unix_env_prefix(home)
     banner = (
-        f"printf '\\n=== Augment 练功房: [{quest.id}] {quest.title} ===\\n"
+        f"printf '\\n=== Augment: [{quest.id}] {quest.title} ===\\n"
         "退出编辑器后可直接在此运行 lab/ 下的 Python 实验。\\n\\n'"
     )
     ed_init = (

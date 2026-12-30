@@ -220,7 +220,7 @@ def _build_prompt(question: str, ordered: list[tuple[Quest, int]]) -> str:
         lines.append(f"{indent}- id=`{quest.id}` | kind={quest.kind.value} | title={quest.title} | question={q_brief}")
     tree_text = "\n".join(lines)
     return (
-        "你是 Augment 算法思想练功房的课题分类助手。\n"
+        "你是 Augment 学习树的课题分类助手。\n"
         "用户正准备添加一个新课题，请你根据下面的现有课题树，推荐最适合挂载的 1 到 3 个父节点（按匹配度从高到低排序）。\n\n"
         "规则：\n"
         "1. 优先推荐最贴合的能力域（kind=domain）；如果新问题明显是某个已有具体课题（kind=quest）的深入延伸或子问题，也可以推荐该具体课题。\n"

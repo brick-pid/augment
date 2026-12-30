@@ -531,7 +531,7 @@ def render_heptabase_card_markdown(
     lines: list[str] = [
         f"# {quest.title}",
         "",
-        f"> 来源：Augment 练功房课题 `{quest.id}`",
+        f"> 来源：Augment 课题 `{quest.id}`",
         f"> 核心问题：{quest.question}",
         "",
     ]

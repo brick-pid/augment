@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-运行在 **[Herdr 桌面版](https://herdr.dev/)**（支持 **macOS / Windows**）上的极简三栏研究与学习练功房：
+运行在 **[Herdr 桌面版](https://herdr.dev/)**（支持 **macOS / Windows**）上的极简三栏研究与学习工作台：
 
 - **左栏（课题树）**：`augment-map` 展示结构化课题树、今日复习与进度，纯文件监听零空闲轮询，右上角 `☀ / ☾` 一键切换黑白双主题。
 - **中栏（笔记与实验）**：打开课题目录的 `notes.md`（原生支持 **Emacs / micro / Neovim / Vim**，自动热重载与切题安全保存），退出编辑器后直接停留在终端做 `lab/` 实验。
@@ -18,7 +18,7 @@
 # 1. 从 GitHub 安装全局 augment 命令（内置种子课题、Herdr Layout/Mod/双主题与 Agent Skill）
 uv tool install git+https://github.com/brick-pid/augment
 
-# 2. 启动练功房（首次运行自动安装/同步 Herdr Layout、三个 Mod 与黑白双主题）
+# 2. 启动工作台（首次运行自动安装/同步 Herdr Layout、三个 Mod 与黑白双主题）
 augment study
 ```
 
@@ -47,7 +47,7 @@ uv run pytest -v
 | :--- | :--- |
 | `augment` | 查看当前进度、今日建议、到期卡片与课题树 |
 | `augment add "问题..." [--parent id] [--auto] [--goal]` | 添加课题或长期目标；不指定父节点时支持 AI 智能推荐 |
-| `augment study [id] [--editor ...] [--agent ...] [--lab] [--new-session]` | 进入 Herdr 单练功房学习；不带 `id` 继续上次 |
+| `augment study [id] [--editor ...] [--agent ...] [--lab] [--new-session]` | 进入 Herdr 学习工作区；不带 `id` 继续上次 |
 | `augment review [--minutes 2]` | 复习到期卡片（FSRS 间隔重复调度，默认 2 分钟） |
 
 拆题、合并回父题、写总结、提炼复习卡与 Heptabase 同步都在右侧与 Agent 的自然对话里完成。
@@ -69,7 +69,7 @@ uv run pytest -v
   - 支持 `augment study --editor emacs`（记住偏好，传 `auto` 恢复默认自动探测 `micro → nvim → vim → nano → vi`），也支持 `AUGMENT_EDITOR` / `$EDITOR` / `$VISUAL`。
   - **Emacs 一等支持**：终端 `-nw` 模式自动加载 `emacs-augment.el`，启用 `gfm-mode` Markdown 渲染（未装 `markdown-mode` 时自动回退内置零依赖高亮）、1 秒 `global-auto-revert-mode` 热重载、随 Herdr 实时同步 `modus-operandi`/`modus-vivendi` + 透明底色；切题时自动 `C-g C-g → C-x C-s → C-x C-c` 保存退出。
   - **micro / Vim / Neovim 一等支持**：`micro` 启用 `-softwrap true -reload auto` 与 `Ctrl-S → Ctrl-Q` 自动保存；`vim`/`nvim` 启用 `autoread` + `checktime` 与 `Esc Esc → ZZ` 自动保存。遇到未识别编辑器会弹窗确认，保存失败立即中止切题防丢稿。
-- **单练功房 & 稳定 50/50 分屏**：全局只维护一个 `练功房` Tab（切题不关 Tab）与最多一个存活的 Coach 进程；切题时先清理旧窗格再居中二分，保证每次打开都是整洁的 **50% 笔记 | 50% 对话**，中栏标题自动带树序号（如 `1.1 课题标题`）。
+- **单工作区 & 稳定 50/50 分屏**：全局只维护一个 `Study` Tab（切题不关 Tab）与最多一个存活的 Coach 进程；切题时先清理旧窗格再居中二分，保证每次打开都是整洁的 **50% 笔记 | 50% 对话**，中栏标题自动带树序号（如 `1.1 课题标题`）。
 
 ### 3. 六态学习闭环、AI 父节点推荐与 FSRS 回炉
 ```mermaid

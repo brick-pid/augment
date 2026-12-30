@@ -9,7 +9,7 @@ A macOS & Windows three-column learning and research dojo layout for Herdr: on t
 From left to right, the window uses the native system title bar and pairs two custom themes (`augment-light` & `augment-dark`, declared via `"theme": { "light": "augment-light", "dark": "augment-dark" }`) across two layout blocks (`root` is a `row` with `chrome` background and a 1 px `border` divider that turns `accent` on hover/drag):
 
 1. **Left sidebar (`augment-map`, 296 px, resizable 220–480 px, `chrome` background):**
-   - **Header**: `Augment 练功房`, subtitle `Coach <agent> · N 课题`, `+ 课题` button, one-click **`☀` / `☾`** light/dark theme toggle (switches Herdr + live Emacs pane in place), and `↻` refresh button.
+   - **Header**: `Augment`, subtitle `Coach <agent> · N 课题`, `+ 课题` button, one-click **`☀` / `☾`** light/dark theme toggle (switches Herdr + live Emacs pane in place), and `↻` refresh button.
    - **"今日" card**: Due-card count with `复习` button, today's review count, and either the active quest (`● 当前学习中`, click to scroll/focus in the tree) or the next recommended quest (`下一题建议` + `开始`).
    - **Inline guard banner (conditional)**: Appears when switching quests while Coach is `working` or while an unrecognized editor has `notes.md` open (`取消` / `确认`).
    - **Filter strip**: `全部` / `进行中` / `待合并` / `已通关`.
@@ -17,7 +17,7 @@ From left to right, the window uses the native system title bar and pairs two cu
    - **Minimalist bottom quest bar**: For the currently open quest, shows quiet status + a one-line cue (`聊懂后在右侧说「学会了，提炼总结」自动收尾` — zero redundant button, since telling Coach directly in chat triggers `augment _coach finish`: `notes.md` summary preserving handwritten text, 1–2 FSRS cards, `done` transition, and optional Heptabase sync); for other quests, shows `继续原对话` + `新开` when a Coach session is bound, or `开始学习` / `开始合并` otherwise.
    - **Legend & shortcuts footer**: Compact 6-icon status legend, keyboard hint (`j/k 移动 · ↵ 学习 · a 加题 · r 复习`), and `回默认视图`.
 2. **Single Dojo workspace (`main`, remaining width, `{ "tab": "active" }`):**
-   - The `Augment` space preserves a **single tab named `练功房`** across quest switches (closing replaced panes before opening the new Coach pane so every switch produces a clean **50/50 split** without ever closing the tab) with two side-by-side panes (1 px gap, `accent` focus border, 0.12 veil, 32 px `sheet-pane` headers):
+   - The `Augment` space preserves a **single tab named `Study`** across quest switches (closing replaced panes before opening the new Coach pane so every switch produces a clean **50/50 split** without ever closing the tab) with two side-by-side panes (1 px gap, `accent` focus border, 0.12 veil, 32 px `sheet-pane` headers):
      - **Middle pane (`<order> <title>`)**: Terminal rooted at the active quest folder running the configured editor on `notes.md` (default auto-detect `micro → nvim → vim → nano → vi`, or persisted via `augment study --editor emacs`). First-class live reload + auto-save on switch for **Emacs** (`gfm-mode` Markdown rendering + zero-dependency fallback, `emacs-augment.el` `filenotify`/`SIGUSR1` live light/dark sync, `C-g C-g → C-x C-s → C-x C-c`), **micro** (`-softwrap true -reload auto`, `Ctrl-S → Ctrl-Q`), and **Vim/Neovim** (`autoread`/`checktime`, `Esc Esc → ZZ`); prompts for unrecognized editors. Drops to an interactive shell for `lab/` experiments after editor exit.
      - **Right pane (`Coach · <agent>`)**: Globally at most one live Coach terminal managed by `herdr-core` (`hc`), automatically binding and resuming each quest's CLI conversation (`agy --resume <uuid>`, `claude`/`pi`/`gemini`/`codex`) and opening new quests with a light case-anchored Socratic prompt.
 3. **Dialogs (`augment-add` & `augment-review`):**
@@ -57,6 +57,6 @@ From left to right, the window uses the native system title bar and pairs two cu
 ## Done when
 
 1. Idle for 60 seconds with `augment-map` visible: 0 `augment` process launches, and idle Herdr CPU matches `main` layout within 2 percentage points.
-2. Unsaved edits in Emacs / micro / Vim `notes.md` survive quest switching intact while preserving the single `练功房` tab (`tab_id` unchanged), 50/50 Notes/Coach split, and ≤ 1 live Coach.
+2. Unsaved edits in Emacs / micro / Vim `notes.md` survive quest switching intact while preserving the single `Study` tab (`tab_id` unchanged), 50/50 Notes/Coach split, and ≤ 1 live Coach.
 3. All three mods pass `herdr-app check` and render cleanly across `augment-light`, `augment-dark`, `graphite`, `paper`, and `win98` themes with zero hardcoded hex colors in mod JS.
 4. `augment-add` shows ≥ 6 parent options without clipping and supports AI parent recommendation (`gemini-4-helium` / `neon`).

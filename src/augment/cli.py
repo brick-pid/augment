@@ -20,7 +20,7 @@ from augment.workspace import STATUS_ZH, ensure_seeded
 
 app = typer.Typer(
     name="augment",
-    help="运行在 Herdr 上的算法思想练功房。",
+    help="运行在 Herdr 上的个人研究与学习工作台。",
     invoke_without_command=True,
     no_args_is_help=False,
 )
@@ -90,7 +90,7 @@ def _render_dashboard(db: AugmentDB) -> None:
         rw_text = "、".join(f"\\[{q.id}] {q.title}" for q in rework_nodes)
         header_lines.append(f"[red bold]! 需回炉[/red bold]: {rw_text}")
 
-    console.print(Panel("\n".join(header_lines), title="Augment 练功房", border_style="blue"))
+    console.print(Panel("\n".join(header_lines), title="Augment", border_style="blue"))
 
     nodes_by_parent: dict[str | None, list[Quest]] = {}
     for q, _ in db.list_tree_ordered():
@@ -237,7 +237,7 @@ def cmd_study(
     new_session: Annotated[bool, typer.Option("--new-session", help="忽略已绑定的历史会话，新开 Coach 对话")] = False,
     as_json: Annotated[bool, typer.Option("--json", help="输出 JSON")] = False,
 ) -> None:
-    """进入练功房学习；不带 id 继续上次。"""
+    """进入学习工作区；不带 id 继续上次。"""
     from augment import workflow
     from augment.herdr import CoachBusyError, HerdrError, NotesSaveError, NotesUnsavedError, open_study_in_herdr
 

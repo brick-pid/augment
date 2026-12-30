@@ -23,7 +23,7 @@ from augment.workspace import ensure_quest_workspace
 
 AUGMENT_LAYOUT_NAME = "augment"
 AUGMENT_SPACE_NAME = "Augment"
-AUGMENT_DOJO_TAB_NAME = "练功房"
+AUGMENT_DOJO_TAB_NAME = "Study"
 AUGMENT_MODS = ("augment-map", "augment-add", "augment-review")
 AUGMENT_THEMES = ("augment-light", "augment-dark")
 
@@ -648,7 +648,7 @@ def _find_dojo_tab(space: dict[str, Any], saved_tab_id: str | None) -> dict[str,
             if tab.get("id") == saved_tab_id:
                 return tab
     for tab in tabs:
-        if tab.get("name") == AUGMENT_DOJO_TAB_NAME:
+        if tab.get("name") in {AUGMENT_DOJO_TAB_NAME, "练功房"}:
             return tab
     return tabs[0] if tabs else None
 
@@ -829,7 +829,7 @@ def request_coach_summary_in_herdr(
     if target is None and len(coaches) == 1:
         target = coaches[0]
     if target is None:
-        raise HerdrError("当前没有运行中的 Coach，请先点「开始学习」打开练功房。")
+        raise HerdrError("当前没有运行中的 Coach，请先点「开始学习」打开工作区。")
 
     addr = str(target.get("address") or "")
     if _terminal_is_working(target):
@@ -913,7 +913,7 @@ def open_study_in_herdr(
     platform: str | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> StudyLaunchResult:
-    """Single-Dojo switch: one Augment space, one preserved '练功房' tab, at most one live Coach globally.
+    """Single-workspace switch: one Augment space, one preserved 'Study' tab, at most one live Coach globally.
 
     Protects unsaved notes.md edits before replacing panes, never closes the dojo tab,
     and binds/resumes each quest's Coach CLI session automatically.
@@ -1028,7 +1028,7 @@ def open_study_in_herdr(
         old_terminals = [str(item["terminal"]) for item in existing_entries if item.get("terminal")]
 
         if dojo_tab is not None and old_panes:
-            # Preserve the existing '练功房' tab: open new notes & Coach panes in it, then close old panes.
+            # Preserve the existing 'Study' tab: open new notes & Coach panes in it, then close old panes.
             tab_id = str(dojo_tab["id"])
             if not dojo_tab.get("active"):
                 _run_json(["herdr-app", "do", "tab.select", "--id", tab_id], runner=runner)
@@ -1096,7 +1096,7 @@ def open_study_in_herdr(
         runner(["hc", "label", notes_terminal, "augment.role=notes", f"augment.quest={quest.id}"])
 
     # Close previous panes BEFORE opening Coach so `notes_pane` expands to 100% width first
-    # (preserving the '练功房' tab because `notes_pane` is already inside it). Splitting Coach
+    # (preserving the 'Study' tab because `notes_pane` is already inside it). Splitting Coach
     # from a full-width `notes_pane` guarantees a clean 50/50 split on every quest switch
     # instead of shrinking Coach into a narrow sliver.
     for old_pane in old_panes:
