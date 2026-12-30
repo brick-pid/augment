@@ -238,6 +238,12 @@ def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
     children = db.get_children(quest.id)
     rework_cards = db.list_rework_cards(quest_id=quest.id)
     study_mins = _live_study_seconds(quest, utc_now()) // 60
+    notes_path = quest_dir(quest.id, db.home) / "notes.md"
+    notes_hint = (
+        f"开始前请先阅读本课题笔记 `{notes_path}`（当前工作目录下的 notes.md）。"
+        "用其中「## 0. 学习上下文与资料导读」里的工作锚点、核心概念和资料导读来组织苏格拉底式追问，"
+        "但不要把资料里的结论或答案提前讲出来。"
+    )
 
     if rework_cards:
         first = rework_cards[0]
@@ -245,7 +251,7 @@ def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
             f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的回炉复盘。"
             f"卡片 `{first.id}` 已连续重来 {first.consecutive_again} 次，问题是：{first.question}。"
             "请简短说明这是回炉复盘，并直接针对这张卡追问我的理解漏洞。默认只追问，不要直接给答案。"
-        )
+         + notes_hint)
     if quest.status == QuestStatus.READY and children:
         done_summary = "；".join(
             f"{c.title}：{c.conclusion or '已通关'}" for c in children
@@ -256,7 +262,7 @@ def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
             f"所有子题均已通关：{done_summary}。"
             "请你第一句话就直接要求我用这些子题结论推出父题的完整结论，重点检验核心动机与实现机制是否串通。"
             "默认只追问，不要替我总结答案。"
-        )
+         + notes_hint)
     if quest.status == QuestStatus.SPLIT and children:
         pending = [c for c in children if not c.is_done]
         pending_text = "、".join(f"`{c.id}` {c.title}" for c in pending)
@@ -264,20 +270,20 @@ def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
             f"请作为 Augment Coach 继续已拆题课题「{quest.title}」(`{quest.id}`)。"
             f"尚未通关的子题：{pending_text}。"
             "请简短确认当前拆题进度，问我先攻克哪一个子题。默认只追问，不直接给答案。"
-        )
+         + notes_hint)
     if not quest.is_done and study_mins >= 30:
         return (
             f"请作为 Augment Coach 继续课题「{quest.title}」(`{quest.id}`)。"
             f"核心问题：{quest.question}。该课题已累计学习 {study_mins} 分钟仍未通关。"
             "请提醒时间已超 30 分钟，主动建议我把它拆成 2–4 个更小的子题，或先讲讲目前卡在哪一环。"
             "默认只追问，不直接剧透答案。"
-        )
+         + notes_hint)
     return (
         f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的练功。"
         f"核心问题：{quest.question}。"
         "请用 2–3 句话开场：重申问题，邀请我先用自己的话聊直觉（聊透核心动机与实现机制后，我直接跟你说「学会了，提炼总结」你就帮我写笔记、生卡、通关并同步 Heptabase；假设与边界作为可选 follow-up）；"
         "如果我卡住再引导我自己拆题。默认只追问，不要直接剧透答案。"
-    )
+     + notes_hint)
 
 
 def _ps_quote(text: str) -> str:

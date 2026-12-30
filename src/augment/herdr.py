@@ -768,6 +768,18 @@ def _cleanup_replaced_terminals(old_terminals: list[str], keep: set[str], runner
         runner(["hc", "rm", addr])
 
 
+
+def notes_pane_label(db: AugmentDB, quest: Quest) -> str:
+    """Visible middle-pane label: tree order plus title. The file on disk stays notes.md."""
+    title = quest.title.strip() or quest.id
+    parent = db.get_quest(quest.parent_id) if quest.parent_id else None
+    if parent is not None and parent.parent_id:
+        prefix = f"{parent.order_index}.{quest.order_index}"
+    else:
+        prefix = str(quest.order_index)
+    return f"{prefix} {title}"
+
+
 def open_study_in_herdr(
     db: AugmentDB,
     quest: Quest,
@@ -911,7 +923,7 @@ def open_study_in_herdr(
                         {
                             "place": "right",
                             "folder": str(qdir),
-                            "name": f"notes.md · {quest.id}",
+                            "name": notes_pane_label(db, quest),
                             "argv": notes_argv,
                         }
                     ),
@@ -957,7 +969,7 @@ def open_study_in_herdr(
         st_after = herdr_status(runner) or {}
         notes_pane = str(st_after.get("focused_pane") or "")
     if notes_pane:
-        runner(["herdr-app", "do", "pane.rename", "--pane", notes_pane, "--name", f"notes.md · {quest.id}"])
+        runner(["herdr-app", "do", "pane.rename", "--pane", notes_pane, "--name", notes_pane_label(db, quest)])
         runner(["herdr-app", "do", "pane.focus", "--pane", notes_pane])
     if notes_terminal:
         runner(["hc", "label", notes_terminal, "augment.role=notes", f"augment.quest={quest.id}"])
