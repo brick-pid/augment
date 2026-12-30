@@ -37,7 +37,6 @@ STATUS_STYLE: dict[QuestStatus, tuple[str, str]] = {
     QuestStatus.SPLIT: ("◇", "yellow"),
     QuestStatus.READY: ("★", "magenta bold"),
     QuestStatus.DONE: ("✓", "green"),
-    QuestStatus.PARKED: ("◌", "bright_black"),
 }
 
 
@@ -199,12 +198,12 @@ def cmd_add(
                             chosen_parent = raw_choice
 
         try:
-            quest = workflow.add_quest(
+            quest = workflow.create_node(
                 db,
+                title=chosen_title or question.strip()[:48],
                 question=question,
-                parent_ref=chosen_parent,
-                title=chosen_title,
-                goal=goal,
+                kind=QuestKind.GOAL if goal else QuestKind.QUEST,
+                parent_ref=None if goal else chosen_parent,
                 quest_id=quest_id,
             )
         except (KeyError, ValueError) as exc:
@@ -555,27 +554,6 @@ def cmd_install_herdr(
 # ======================================================================
 # Internal Coach Interface (`augment _coach ...`)
 # ======================================================================
-@coach_app.command("inspect")
-def coach_inspect(quest_ref: Annotated[str, typer.Argument(help="课题 ID")]) -> None:
-    """只读查看课题上下文、参考资料、子题结论与卡片。"""
-    with _open_db() as db:
-        try:
-            quest = db.resolve_quest(quest_ref)
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        payload = {
-            "ok": True,
-            "quest": quest.model_dump(),
-            "ancestors": [a.model_dump() for a in db.get_ancestors(quest.id)],
-            "children": [c.model_dump() for c in db.get_children(quest.id)],
-            "cards": [c.model_dump() for c in db.list_cards(quest_id=quest.id)],
-            "rework_cards": [c.model_dump() for c in db.list_rework_cards(quest_id=quest.id)],
-            "quest_dir": str(quest_dir(quest.id, db.home)),
-        }
-        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
-
-
 @coach_app.command("split")
 def coach_split(
     quest_ref: Annotated[str, typer.Argument(help="父课题 ID")],
@@ -668,45 +646,6 @@ def coach_finish(
         typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
-@coach_app.command("pass")
-def coach_pass(
-    quest_ref: Annotated[str, typer.Argument(help="叶子课题 ID")],
-    conclusion: Annotated[str, typer.Option("--conclusion", "-c", help="讲回去核心结论")] = "",
-    mechanism: Annotated[str, typer.Option("--mechanism", help="核心：实现机制")] = "",
-    motivation: Annotated[str, typer.Option("--motivation", help="核心：设计动机")] = "",
-    assumptions: Annotated[str, typer.Option("--assumptions", help="可选：前提假设")] = "",
-    boundaries: Annotated[str, typer.Option("--boundaries", help="可选：失效边界")] = "",
-) -> None:
-    """叶子课题讲回去通关；有子题时拒绝执行。"""
-    from augment import workflow
-
-    with _open_db() as db:
-        try:
-            updated, parent = workflow.pass_quest(
-                db,
-                quest_ref,
-                conclusion=conclusion,
-                mechanism=mechanism,
-                motivation=motivation,
-                assumptions=assumptions,
-                boundaries=boundaries,
-            )
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "quest": updated.model_dump(),
-                    "parent": parent.model_dump() if parent else None,
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
-
-
 @coach_app.command("merge")
 def coach_merge(
     quest_ref: Annotated[str, typer.Argument(help="待合并父课题 ID")],
@@ -732,65 +671,6 @@ def coach_merge(
                 ensure_ascii=False,
             )
         )
-
-
-@coach_app.command("add-card")
-def coach_add_card(
-    quest_ref: Annotated[str, typer.Argument(help="所属课题 ID")],
-    card_type: Annotated[CardType, typer.Option("--type", "-t", help="idea 或 structure")],
-    question: Annotated[str, typer.Option("--question", "-q", help="问题（严格 1 个问号）")],
-    answer: Annotated[str, typer.Option("--answer", "-a", help="答案（不超过 120 字）")],
-) -> None:
-    """提炼思想卡或结构卡，带质量门禁校验。"""
-    from augment import workflow
-
-    with _open_db() as db:
-        try:
-            card, quest = workflow.add_card(
-                db,
-                quest_ref,
-                card_type=card_type,
-                question=question,
-                answer=answer,
-            )
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(
-            json.dumps(
-                {"ok": True, "card": card.model_dump(), "quest": quest.model_dump()},
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
-
-
-@coach_app.command("park")
-def coach_park(quest_ref: Annotated[str, typer.Argument(help="课题 ID")]) -> None:
-    """搁置课题。"""
-    from augment import workflow
-
-    with _open_db() as db:
-        try:
-            updated = workflow.park_quest(db, quest_ref)
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(json.dumps({"ok": True, "quest": updated.model_dump()}, indent=2, ensure_ascii=False))
-
-
-@coach_app.command("resume")
-def coach_resume(quest_ref: Annotated[str, typer.Argument(help="课题 ID")]) -> None:
-    """恢复已搁置或需回炉的课题。"""
-    from augment import workflow
-
-    with _open_db() as db:
-        try:
-            updated = workflow.resume_quest(db, quest_ref)
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(json.dumps({"ok": True, "quest": updated.model_dump()}, indent=2, ensure_ascii=False))
 
 
 @coach_app.command("link-heptabase")
@@ -825,19 +705,6 @@ def api_state() -> None:
     with _open_db() as db:
         db.export_ui_state()
         typer.echo(db.build_ui_state().model_dump_json())
-
-
-@api_app.command("editor")
-def api_editor(
-    name: Annotated[Optional[str], typer.Argument(help="编辑器命令（如 emacs / micro / nvim / vim，传 auto 恢复默认）；留空查询当前设置")] = None,
-) -> None:
-    """查看或设置中栏 notes.md 默认编辑器。"""
-    with _open_db() as db:
-        if name is not None:
-            saved = db.set_notes_editor(name, sync_ui=True)
-            typer.echo(json.dumps({"ok": True, "notes_editor": saved or "auto"}, ensure_ascii=False))
-            return
-        typer.echo(json.dumps({"ok": True, "notes_editor": db.get_notes_editor() or "auto"}, ensure_ascii=False))
 
 
 @api_app.command("theme")
@@ -915,81 +782,6 @@ def api_bind_session(
         except (KeyError, ValueError) as exc:
             typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             raise typer.Exit(1) from exc
-
-
-@api_app.command("request-summary")
-def api_request_summary(
-    quest_ref: Annotated[Optional[str], typer.Argument(help="课题 ID；留空取当前学习课题")] = None,
-) -> None:
-    """向当前运行中的 Coach 发送一键收尾请求（起草总结写入 notes.md + 提炼核心卡片）。"""
-    from augment.herdr import CoachBusyError, HerdrError, request_coach_summary_in_herdr
-
-    with _open_db() as db:
-        try:
-            ref = quest_ref or db.get_current_quest_id()
-            if not ref:
-                raise ValueError("当前没有进行中的课题。")
-            quest = db.resolve_quest(ref)
-            res = request_coach_summary_in_herdr(db, quest)
-        except CoachBusyError as exc:
-            typer.echo(json.dumps({"ok": False, "busy": True, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(2) from exc
-        except (KeyError, ValueError, HerdrError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(json.dumps(res, ensure_ascii=False))
-
-
-@api_app.command("complete")
-def api_complete(
-    quest_ref: Annotated[str, typer.Argument(help="要标记完成的叶子课题 ID")],
-    force: Annotated[bool, typer.Option("--force", "-f", help="忽略未识别编辑器提醒直接完成")] = False,
-    no_herdr: Annotated[bool, typer.Option("--no-herdr", help="不操作 Herdr 笔记编辑器")] = False,
-) -> None:
-    """保存 notes.md、同步总结为结论并将课题标记为已完成，返回下一题建议。"""
-    from augment import workflow
-    from augment.herdr import HerdrError, NotesSaveError, NotesUnsavedError, save_active_notes_in_herdr
-
-    with _open_db() as db:
-        if not no_herdr:
-            try:
-                save_active_notes_in_herdr(db, force=force)
-            except NotesUnsavedError as exc:
-                typer.echo(
-                    json.dumps(
-                        {
-                            "ok": False,
-                            "unsaved_editor": exc.editor,
-                            "notes_terminal": exc.notes_terminal,
-                            "error": str(exc),
-                        },
-                        ensure_ascii=False,
-                    )
-                )
-                raise typer.Exit(3) from exc
-            except (NotesSaveError, HerdrError) as exc:
-                typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-                raise typer.Exit(1) from exc
-
-        try:
-            updated, parent, next_id = workflow.complete_quest_from_notes(db, quest_ref)
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-
-        next_q = db.get_quest(next_id) if next_id else None
-        typer.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "quest": updated.model_dump(),
-                    "parent": parent.model_dump() if parent else None,
-                    "next_quest_id": next_id,
-                    "next_quest_title": next_q.title if next_q else None,
-                },
-                ensure_ascii=False,
-            )
-        )
 
 
 def _parse_ref_options(raw_refs: list[str] | None) -> list[QuestRef] | None:

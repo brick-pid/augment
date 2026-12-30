@@ -125,13 +125,12 @@ def test_platform_keybindings_adaptation(tmp_path: Path) -> None:
     assert mac_keys["layout:augment"]["cmd-b"] == "layout.toggle:augment-map"
 
     # Installing for Windows writes ctrl-shift-* keys without macOS cmd-* bindings
-    report = install_herdr_assets(
+    install_herdr_assets(
         target_home=tmp_path,
         merge_keys=True,
         run_checks=False,
         platform="win32",
     )
-    assert report.keys_merged is True
     keys_text = (tmp_path / "keys.json").read_text(encoding="utf-8")
     assert "ctrl-shift-a" in keys_text
     assert "cmd-shift-a" not in keys_text

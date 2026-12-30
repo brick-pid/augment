@@ -8,7 +8,6 @@ export const STATUS_LIST = [
   { key: "split", icon: "◇", label: "已拆题", tone: "working" },
   { key: "ready", icon: "★", label: "待合并", tone: "blocked" },
   { key: "done", icon: "✓", label: "已通关", tone: "done" },
-  { key: "parked", icon: "◌", label: "已搁置", tone: "muted" },
 ];
 
 const STATUS_BY_KEY = Object.fromEntries(STATUS_LIST.map((item) => [item.key, item]));

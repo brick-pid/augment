@@ -168,10 +168,9 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
     --card "idea::只问一件事的问题？::不超过120字的简明结论"
   ```
 - **其他按需命令**：
-  - 查看状态：`augment _coach inspect {quest.id}`
+  - 查看状态：`augment _api get {quest.id}`
   - 拆成 2–4 个子题：`augment _coach split {quest.id} --sub "标题1::问题1" --sub "标题2::问题2"`
   - 子题全通关后合并：`augment _coach merge {quest.id} --synthesis "合并结论"`
-  - 单独加卡：`augment _coach add-card {quest.id} --type idea|structure --question "问题？" --answer "≤120字"`
   - 绑定 Heptabase 卡片：`augment _coach link-heptabase {quest.id} --card-id "<card_uuid>" --whiteboard-id "<wb_uuid>"`
 """
 

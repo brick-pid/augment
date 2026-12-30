@@ -1,8 +1,13 @@
 # Augment
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
-运行在 **[Herdr 桌面版](https://herdr.dev/)**（支持 **macOS / Windows**）上的极简三栏研究与学习工作台：
+运行在 **[Herdr 桌面版](https://herdr.dev/)**（支持 **macOS / Windows**）上的极简三栏研究与学习工作台。
+
+- 背闪卡能记住定义，但说不清**为什么这样设计**；
+- 问 Agent 能得到漂亮的解释，但**自己推一遍就卡住**。
+
+Augment 用三栏结构让理解真正沉淀下来：
 
 - **左栏（课题树）**：`augment-map` 展示结构化课题树、今日复习与进度，纯文件监听零空闲轮询，右上角 `☀ / ☾` 一键切换黑白双主题。
 - **中栏（笔记与实验）**：打开课题目录的 `notes.md`（原生支持 **Emacs / micro / Neovim / Vim**，自动热重载与切题安全保存），退出编辑器后直接停留在终端做 `lab/` 实验。
@@ -71,7 +76,7 @@ uv run pytest -v
   - **micro / Vim / Neovim 一等支持**：`micro` 启用 `-softwrap true -reload auto` 与 `Ctrl-S → Ctrl-Q` 自动保存；`vim`/`nvim` 启用 `autoread` + `checktime` 与 `Esc Esc → ZZ` 自动保存。遇到未识别编辑器会弹窗确认，保存失败立即中止切题防丢稿。
 - **单工作区 & 稳定 50/50 分屏**：全局只维护一个 `Study` Tab（切题不关 Tab）与最多一个存活的 Coach 进程；切题时先清理旧窗格再居中二分，保证每次打开都是整洁的 **50% 笔记 | 50% 对话**，中栏标题自动带树序号（如 `1.1 课题标题`）。
 
-### 3. 六态学习闭环、AI 父节点推荐与 FSRS 回炉
+### 3. 五态学习闭环、AI 父节点推荐与 FSRS 回炉
 ```mermaid
 flowchart TD
     A["课题 (todo / active)"] --> B["结合场景与 Agent 探讨"]
@@ -83,6 +88,10 @@ flowchart TD
     D --> G["notes.md + FSRS 卡片 + 可选 Heptabase"]
     G --> H["FSRS 间隔复习 (连续 2 次重来 → 自动标记回炉)"]
 ```
+
+- **两类精选复习卡**（每卡只问 1 件事，答案 ≤ 120 字，FSRS 调度每天复习 2 分钟）：
+  - **思想卡 (`idea`)** 记结论与直觉 — 例：*问：IB 目标 $\min I(X;T) - \beta I(T;Y)$ 中，$\beta$ 增大时 $T$ 更偏向什么？答：保留更多关于 $Y$ 的信息，压缩变弱。*
+  - **结构卡 (`structure`)** 记拆法与合法 — 例：*问：Agent 的长期记忆可以拆成哪几块？如何合并？答：写入、组织、读取、维护；读取场景决定写入和组织方式。*
 
 - **AI 智能父节点推荐（可选）**：在 `augment-add` 弹窗或 `augment add "问题..."` 中自动推荐最匹配的 1–3 个父节点与标题（默认 `gemini-4-helium`，可用 `AUGMENT_GEMINI_MODEL=neon` 切至 `gemini-4-neon`）。将单行 Google API Key 放在 `~/.local/share/augment/.key`（Windows：`%LOCALAPPDATA%\augment\.key`）或设置 `GEMINI_API_KEY` / `GOOGLE_API_KEY` 即可开启；无 Key 或离线自动回退本地关键词匹配。
 - **FSRS 间隔复习与回炉联动**：连续两次评「重来」的卡片会自动给对应课题挂上「回炉」标记，下次进入该课题时 Agent 优先结合反例带你重新理清薄弱点。
@@ -133,3 +142,7 @@ flowchart TD
 ## 分享到 Herdr 社区
 
 [herdr/](herdr/) 目录符合 [herdr.dev/layouts](https://herdr.dev/layouts) 规范（含 `layouts/augment.json`、`themes/augment-{light,dark}.json`、三个 `mods/`、`keys.json`、`RECIPE.md` 与 `preview.png`），仓库已带 `herdr-layout` topic。
+
+## 协议
+
+本项目采用 **[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**（SPDX：`LicenseRef-MITNC-1.0`）。

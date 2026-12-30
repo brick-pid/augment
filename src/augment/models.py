@@ -39,32 +39,16 @@ class QuestStatus(StrEnum):
     SPLIT = "split"
     READY = "ready"
     DONE = "done"
-    PARKED = "parked"
 
-
-LEGACY_STATUS_MAP: dict[str, QuestStatus] = {
-    "todo": QuestStatus.TODO,
-    "active": QuestStatus.ACTIVE,
-    "in_progress": QuestStatus.ACTIVE,
-    "split": QuestStatus.SPLIT,
-    "decomposed": QuestStatus.SPLIT,
-    "ready": QuestStatus.READY,
-    "ready_to_merge": QuestStatus.READY,
-    "done": QuestStatus.DONE,
-    "passed": QuestStatus.DONE,
-    "mastered": QuestStatus.DONE,
-    "parked": QuestStatus.PARKED,
-}
 
 # Single source of truth for all legal Quest status transitions.
 # Transitions into READY are system-computed only (`allow_system_ready=True`).
 ALLOWED_TRANSITIONS: dict[QuestStatus, frozenset[QuestStatus]] = {
-    QuestStatus.TODO: frozenset({QuestStatus.ACTIVE, QuestStatus.SPLIT, QuestStatus.PARKED}),
-    QuestStatus.ACTIVE: frozenset({QuestStatus.SPLIT, QuestStatus.DONE, QuestStatus.PARKED}),
-    QuestStatus.SPLIT: frozenset({QuestStatus.READY, QuestStatus.PARKED}),
-    QuestStatus.READY: frozenset({QuestStatus.DONE, QuestStatus.SPLIT, QuestStatus.PARKED}),
+    QuestStatus.TODO: frozenset({QuestStatus.ACTIVE, QuestStatus.SPLIT}),
+    QuestStatus.ACTIVE: frozenset({QuestStatus.SPLIT, QuestStatus.DONE}),
+    QuestStatus.SPLIT: frozenset({QuestStatus.READY}),
+    QuestStatus.READY: frozenset({QuestStatus.DONE, QuestStatus.SPLIT}),
     QuestStatus.DONE: frozenset({QuestStatus.ACTIVE, QuestStatus.SPLIT}),
-    QuestStatus.PARKED: frozenset({QuestStatus.ACTIVE, QuestStatus.SPLIT, QuestStatus.READY}),
 }
 
 
@@ -163,10 +147,8 @@ class UiQuestNode(BaseModel):
     cards_count: int
     due_cards_count: int
     needs_rework: bool = False
-    rework_card_ids: list[str] = Field(default_factory=list)
     study_minutes: int = 0
     has_coach_session: bool = False
-    coach_session_id: str | None = None
     heptabase_card_id: str | None = None
     heptabase_whiteboard_id: str | None = None
     quest_dir: str
@@ -182,26 +164,13 @@ class UiStats(BaseModel):
     total_quests: int
     todo_quests: int
     active_quests: int
-    split_quests: int
     ready_quests: int
     done_quests: int
-    parked_quests: int
     rework_quests: int
     reviews_today: int
 
 
-class UiDueCardPreview(BaseModel):
-    id: str
-    quest_id: str
-    quest_title: str
-    card_type: str
-    question: str
-    due_at: str
-    consecutive_again: int = 0
-
-
 class UiState(BaseModel):
-    version: int = 2
     updated_at: str = Field(default_factory=iso_utc)
     augment_home: str
     current_quest_id: str | None = None
@@ -209,5 +178,4 @@ class UiState(BaseModel):
     coach_agent: str = "agy"
     stats: UiStats
     quests: list[UiQuestNode] = Field(default_factory=list)
-    due_preview: list[UiDueCardPreview] = Field(default_factory=list)
     meta: dict[str, Any] = Field(default_factory=dict)

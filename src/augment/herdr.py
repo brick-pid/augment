@@ -99,7 +99,6 @@ class InstallReport:
     layout_path: Path
     mod_paths: dict[str, Path]
     key_plan: KeyMergePlan
-    keys_merged: bool
     checks: dict[str, tuple[bool, str]]
 
 
@@ -454,17 +453,14 @@ def install_herdr_assets(
     dst_keys = json.loads(dst_keys_path.read_text(encoding="utf-8")) if dst_keys_path.exists() else {}
     plan = compute_key_merge_plan(desired_keys, dst_keys)
 
-    merged = False
     if merge_keys and (plan.additions or (overwrite_conflicts and plan.conflicts)):
         apply_key_merge(desired_keys, dst_keys_path, overwrite_conflicts=overwrite_conflicts)
-        merged = True
 
     checks = check_installed_mods(mod_paths, runner=runner) if run_checks else {}
     return InstallReport(
         layout_path=layout_path,
         mod_paths=mod_paths,
         key_plan=plan,
-        keys_merged=merged,
         checks=checks,
     )
 
@@ -825,93 +821,6 @@ def flush_notes_in_herdr(
                 sleep_fn(0.2)
                 flushed.append(addr)
     return flushed
-
-
-def save_active_notes_in_herdr(
-    db: AugmentDB,
-    *,
-    force: bool = False,
-    runner: RunnerFn = default_runner,
-    sleep_fn: Callable[[float], None] = time.sleep,
-) -> list[str]:
-    """Auto-save any open micro/Vim/Neovim notes.md buffer and capture pending Coach session before completing."""
-    capture_pending_coach_session(db, runner=runner)
-    notes_terms = _list_hc_terminals_by_role("notes", runner, include_all=False)
-    addrs = [str(t.get("address") or "") for t in notes_terms if t.get("state") == "live"]
-    saved_notes_term = db.get_meta("herdr_notes_terminal")
-    if saved_notes_term and saved_notes_term not in addrs:
-        addrs.append(saved_notes_term)
-    return _save_notes_before_switch(addrs, force=force, runner=runner, sleep_fn=sleep_fn)
-
-
-def request_coach_summary_in_herdr(
-    db: AugmentDB,
-    quest: Quest,
-    *,
-    runner: RunnerFn = default_runner,
-) -> dict[str, Any]:
-    """Send a one-click wrap-up prompt to the live Coach terminal so it drafts notes.md + cards."""
-    sync_coach_instructions(db, quest, sync_workspace_root=True)
-    coaches = [t for t in _list_hc_terminals_by_role("coach", runner, include_all=False) if t.get("state") == "live"]
-    target: dict[str, Any] | None = None
-    for c in coaches:
-        if (c.get("labels") or {}).get("augment.quest") == quest.id:
-            target = c
-            break
-    if target is None:
-        saved_addr = db.get_meta("herdr_coach_terminal")
-        if saved_addr:
-            info = _get_hc_terminal(saved_addr, runner)
-            if info and info.get("state") == "live":
-                target = info
-    if target is None and len(coaches) == 1:
-        target = coaches[0]
-    if target is None:
-        raise HerdrError("当前没有运行中的 Coach，请先点「开始学习」打开工作区。")
-
-    addr = str(target.get("address") or "")
-    if _terminal_is_working(target):
-        raise CoachBusyError(addr, "Coach 正在回答中，请等它回复完再请求写总结。")
-
-    if quest.heptabase_card_id:
-        hb_step = (
-            f"如当前环境已启用 `heptabase-mcp`，读取并原地更新已绑定的 Heptabase 笔记卡 `{quest.heptabase_card_id}`"
-            "（`read_object` + `edit_note_card_content`），保持动机、实现机制与核心问答同步，不要重复建卡。"
-        )
-    else:
-        hb_step = (
-            "如当前环境已启用 `heptabase-mcp`，同步保存为 1 张 Heptabase 笔记卡（包含动机、实现机制总结与核心问答）："
-            "先调用 `read_space_instructions` 遵循我的空间分类规则，再用 `create_object(objectType='card')` 建卡、"
-            "用 `place_whiteboard_objects(destination={'type': 'auto'})` 放入最匹配的 `Topics` 子白板（拿不准时在回复里提议 1–2 个候选白板），"
-            f"最后调用 `augment _coach link-heptabase {quest.id} --card-id <id> --whiteboard-id <wb_id>` 绑定。"
-        )
-
-    notes_path = quest_dir(quest.id, db.home) / "notes.md"
-    if quest.is_done:
-        prompt = (
-            f"我刚补充聊完已通关课题「{quest.title}」(`{quest.id}`)，已授权你直接执行本次「提炼总结」："
-            f"1) 把刚才新讨论的核心收获补充整理进 `{notes_path}`（务必保留我已有的笔记内容，方便我微调）；"
-            "2) 如有新的关键盲点或概念，补充提炼 1–2 张核心复习卡片调用 `augment _coach add-card` 写入 FSRS 复习库；"
-            f"3) {hb_step}"
-            "完成后简短汇报你补充的要点及 Heptabase 同步位置即可。"
-        )
-    else:
-        prompt = (
-            f"我懂了，已授权你直接执行当前课题「{quest.title}」(`{quest.id}`) 的一键「提炼总结」收尾（请遵循最新 AGENTS.md，无需再次追问确认）："
-            f"1) 基于我们刚才讨论的核心动机（Motivation）与实现机制（Mechanism），起草一份精炼总结写入 `{notes_path}`"
-            "（务必保留我已手写的内容，方便我在中栏直接微调）；"
-            "2) 提炼 1–2 张核心复习卡片（思想卡/结构卡，每张严格 1 个问号、答案 ≤ 120 字），直接调用 `augment _coach add-card` 写入 FSRS 复习库；"
-            "3) 直接调用 `augment _coach pass`（传 `--motivation` 与 `--mechanism`，可选 `--assumptions`/`--boundaries`）将本课题标记为已完成；"
-            f"4) {hb_step}"
-            "全部完成后简短汇报总结要点、卡片清单与 Heptabase 同步结果即可。"
-        )
-    sent = runner(["hc", "send", addr, prompt])
-    if sent.returncode != 0:
-        detail = (sent.stderr or sent.stdout or f"exit {sent.returncode}").strip()
-        raise HerdrError(f"向 Coach 发送收尾请求失败: {detail}")
-
-    runner(["herdr-app", "do", "pane.focus", "--terminal", addr])
-    return {"ok": True, "quest_id": quest.id, "coach_terminal": addr}
 
 
 def _cleanup_replaced_terminals(old_terminals: list[str], keep: set[str], runner: RunnerFn) -> None:

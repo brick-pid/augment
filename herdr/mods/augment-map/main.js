@@ -1,6 +1,6 @@
-// Augment quest map sidebar (v0.5.0, macOS and Windows):
+// Augment quest map sidebar (macOS and Windows):
 // Pure ui_state.json reader via readTextFile + watchFolder (0 idle CLI spawns),
-// 3-step learning loop (study -> request Coach summary -> complete), semantic theme() only.
+// chat-triggered finish wrap-up + live light/dark theme toggle, semantic theme() only.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";

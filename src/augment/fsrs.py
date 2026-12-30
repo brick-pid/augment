@@ -157,10 +157,3 @@ def apply_review(
         fsrs_log_json=json.dumps(fsrs_log.to_dict(), ensure_ascii=False),
     )
     return updated, log_record
-
-
-def is_due(card: Card, now: datetime | None = None) -> bool:
-    ts = now or utc_now()
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    return parse_iso_utc(card.due_at) <= ts

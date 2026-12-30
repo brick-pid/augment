@@ -251,23 +251,19 @@ def test_emacs_still_open_aborts_switch() -> None:
         _save_notes_before_switch(["t1"], force=True, runner=term, sleep_fn=lambda _: None)
 
 
-def test_cli_study_and_api_persist_notes_editor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_study_persists_notes_editor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUGMENT_HOME", str(tmp_path))
-
-    # Default is auto
-    r0 = runner.invoke(app, ["_api", "editor"])
-    assert r0.exit_code == 0, r0.output
-    assert json.loads(r0.output)["notes_editor"] == "auto"
 
     # Setting via `augment study --editor emacs` persists in DB
     r1 = runner.invoke(app, ["study", "self-alias-resolution", "--editor", "emacs", "--no-herdr", "--json"])
     assert r1.exit_code == 0, r1.output
     assert json.loads(r1.output)["notes_editor"] == "emacs"
-
-    r2 = runner.invoke(app, ["_api", "editor"])
-    assert json.loads(r2.output)["notes_editor"] == "emacs"
+    with AugmentDB(home=tmp_path) as db:
+        assert db.get_notes_editor() == "emacs"
 
     # Resetting to auto clears stored preference
-    r3 = runner.invoke(app, ["_api", "editor", "auto"])
-    assert r3.exit_code == 0, r3.output
-    assert json.loads(r3.output)["notes_editor"] == "auto"
+    r2 = runner.invoke(app, ["study", "self-alias-resolution", "--editor", "auto", "--no-herdr", "--json"])
+    assert r2.exit_code == 0, r2.output
+    assert json.loads(r2.output)["notes_editor"] == "auto"
+    with AugmentDB(home=tmp_path) as db:
+        assert db.get_notes_editor() is None

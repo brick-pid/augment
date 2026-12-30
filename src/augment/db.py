@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Iterable
 
 from augment.models import (
-    LEGACY_STATUS_MAP,
     Card,
     CardType,
     Quest,
@@ -20,7 +19,6 @@ from augment.models import (
     QuestRef,
     QuestStatus,
     ReviewLogRecord,
-    UiDueCardPreview,
     UiQuestNode,
     UiState,
     UiStats,
@@ -172,9 +170,15 @@ def slugify_title(title: str) -> str:
     return "topic"
 
 
+SCHEMA_VERSION = 1
+
+
 def _row_to_quest(row: sqlite3.Row) -> Quest:
     raw_status = row["status"]
-    status = LEGACY_STATUS_MAP.get(raw_status, QuestStatus.TODO)
+    try:
+        status = QuestStatus(raw_status)
+    except ValueError:
+        status = QuestStatus.TODO
     refs_raw = row["refs_json"] if "refs_json" in row.keys() else "[]"
     try:
         refs = [QuestRef(**item) for item in json.loads(refs_raw or "[]")]
@@ -257,41 +261,37 @@ class AugmentDB:
             self.set_meta("coach_agent", pick_default_agent())
 
     def _migrate_if_needed(self) -> None:
-        q_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(quests)").fetchall()}
-        if "refs_json" not in q_cols:
-            self.conn.execute("ALTER TABLE quests ADD COLUMN refs_json TEXT NOT NULL DEFAULT '[]'")
-        if "study_seconds" not in q_cols:
-            self.conn.execute("ALTER TABLE quests ADD COLUMN study_seconds INTEGER NOT NULL DEFAULT 0")
-        if "active_session_started_at" not in q_cols:
-            self.conn.execute("ALTER TABLE quests ADD COLUMN active_session_started_at TEXT")
-        if "heptabase_card_id" not in q_cols:
-            self.conn.execute("ALTER TABLE quests ADD COLUMN heptabase_card_id TEXT")
-        if "heptabase_whiteboard_id" not in q_cols:
-            self.conn.execute("ALTER TABLE quests ADD COLUMN heptabase_whiteboard_id TEXT")
+        version = int(self.conn.execute("PRAGMA user_version").fetchone()[0])
+        if version >= SCHEMA_VERSION:
+            return
+        if version < 1:
+            q_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(quests)").fetchall()}
+            if "refs_json" not in q_cols:
+                self.conn.execute("ALTER TABLE quests ADD COLUMN refs_json TEXT NOT NULL DEFAULT '[]'")
+            if "study_seconds" not in q_cols:
+                self.conn.execute("ALTER TABLE quests ADD COLUMN study_seconds INTEGER NOT NULL DEFAULT 0")
+            if "active_session_started_at" not in q_cols:
+                self.conn.execute("ALTER TABLE quests ADD COLUMN active_session_started_at TEXT")
+            if "heptabase_card_id" not in q_cols:
+                self.conn.execute("ALTER TABLE quests ADD COLUMN heptabase_card_id TEXT")
+            if "heptabase_whiteboard_id" not in q_cols:
+                self.conn.execute("ALTER TABLE quests ADD COLUMN heptabase_whiteboard_id TEXT")
 
-        c_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(cards)").fetchall()}
-        if "consecutive_again" not in c_cols:
-            self.conn.execute("ALTER TABLE cards ADD COLUMN consecutive_again INTEGER NOT NULL DEFAULT 0")
+            c_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(cards)").fetchall()}
+            if "consecutive_again" not in c_cols:
+                self.conn.execute("ALTER TABLE cards ADD COLUMN consecutive_again INTEGER NOT NULL DEFAULT 0")
 
-        # Normalize any legacy status strings cleanly.
-        for old, new in (
-            ("in_progress", "active"),
-            ("decomposed", "split"),
-            ("ready_to_merge", "ready"),
-            ("passed", "done"),
-            ("mastered", "done"),
-        ):
-            self.conn.execute("UPDATE quests SET status = ? WHERE status = ?", (new, old))
-
-        # One-time consistency migration: any node with children must not remain `todo`.
-        self.conn.execute(
-            """
-            UPDATE quests
-            SET status = 'split'
-            WHERE status = 'todo'
-              AND EXISTS (SELECT 1 FROM quests c WHERE c.parent_id = quests.id)
-            """
-        )
+            # Migrate removed `parked` status to `active` and ensure parent nodes are not `todo`.
+            self.conn.execute("UPDATE quests SET status = 'active' WHERE status = 'parked'")
+            self.conn.execute(
+                """
+                UPDATE quests
+                SET status = 'split'
+                WHERE status = 'todo'
+                  AND EXISTS (SELECT 1 FROM quests c WHERE c.parent_id = quests.id)
+                """
+            )
+            self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def close(self) -> None:
         self.conn.close()
@@ -1100,28 +1100,6 @@ class AugmentDB:
         rows = self.conn.execute("SELECT reviewed_at FROM review_logs").fetchall()
         return sum(1 for r in rows if parse_iso_utc(r["reviewed_at"]) >= start_utc)
 
-    def list_review_logs(self, *, card_id: str | None = None) -> list[ReviewLogRecord]:
-        if card_id is not None:
-            rows = self.conn.execute(
-                "SELECT * FROM review_logs WHERE card_id = ? ORDER BY reviewed_at DESC",
-                (card_id,),
-            ).fetchall()
-        else:
-            rows = self.conn.execute("SELECT * FROM review_logs ORDER BY reviewed_at DESC").fetchall()
-        return [
-            ReviewLogRecord(
-                id=r["id"],
-                card_id=r["card_id"],
-                rating=r["rating"],
-                reviewed_at=r["reviewed_at"],
-                duration_ms=r["duration_ms"],
-                previous_due=r["previous_due"],
-                new_due=r["new_due"],
-                fsrs_log_json=r["fsrs_log_json"],
-            )
-            for r in rows
-        ]
-
     # ------------------------------------------------------------------
     # Daily recommendation & ui_state.json export
     # ------------------------------------------------------------------
@@ -1147,25 +1125,21 @@ class AugmentDB:
         tree = self.list_tree_ordered()
         all_cards = self.list_cards()
         children_map: dict[str, list[Quest]] = defaultdict(list)
-        quest_map: dict[str, Quest] = {}
         for q, _ in tree:
-            quest_map[q.id] = q
             if q.parent_id:
                 children_map[q.parent_id].append(q)
 
         cards_by_quest: dict[str, list[Card]] = defaultdict(list)
         due_by_quest: dict[str, int] = defaultdict(int)
-        rework_by_quest: dict[str, list[str]] = defaultdict(list)
-        due_cards: list[Card] = []
+        rework_quest_ids: set[str] = set()
+        due_count = 0
         for card in all_cards:
             cards_by_quest[card.quest_id].append(card)
             if card.consecutive_again >= 2:
-                rework_by_quest[card.quest_id].append(card.id)
+                rework_quest_ids.add(card.quest_id)
             if parse_iso_utc(card.due_at) <= ts:
                 due_by_quest[card.quest_id] += 1
-                due_cards.append(card)
-
-        due_cards.sort(key=lambda c: (parse_iso_utc(c.due_at), c.created_at))
+                due_count += 1
 
         coach_agent = self.get_coach_agent()
         sessions_by_quest = self.list_quest_sessions(agent=coach_agent)
@@ -1176,8 +1150,8 @@ class AugmentDB:
         for q, depth in tree:
             status_counts[q.status] += 1
             kids = children_map.get(q.id, [])
-            rework_ids = rework_by_quest.get(q.id, [])
-            if rework_ids:
+            needs_rework = q.id in rework_quest_ids
+            if needs_rework:
                 rework_quests += 1
             qdir = quest_dir(q.id, self.home)
             bound_sid = sessions_by_quest.get(q.id)
@@ -1197,11 +1171,9 @@ class AugmentDB:
                     children_done=sum(1 for c in kids if c.is_done),
                     cards_count=len(cards_by_quest.get(q.id, [])),
                     due_cards_count=due_by_quest.get(q.id, 0),
-                    needs_rework=bool(rework_ids),
-                    rework_card_ids=rework_ids,
+                    needs_rework=needs_rework,
                     study_minutes=_live_study_seconds(q, ts) // 60,
                     has_coach_session=bool(bound_sid),
-                    coach_session_id=bound_sid,
                     heptabase_card_id=q.heptabase_card_id,
                     heptabase_whiteboard_id=q.heptabase_whiteboard_id,
                     quest_dir=str(qdir),
@@ -1213,34 +1185,18 @@ class AugmentDB:
             )
 
         stats = UiStats(
-            due_cards=len(due_cards),
+            due_cards=due_count,
             total_cards=len(all_cards),
             total_quests=len(tree),
             todo_quests=status_counts[QuestStatus.TODO],
             active_quests=status_counts[QuestStatus.ACTIVE],
-            split_quests=status_counts[QuestStatus.SPLIT],
             ready_quests=status_counts[QuestStatus.READY],
             done_quests=status_counts[QuestStatus.DONE],
-            parked_quests=status_counts[QuestStatus.PARKED],
             rework_quests=rework_quests,
             reviews_today=self.count_reviews_today(now=ts),
         )
 
-        due_preview = [
-            UiDueCardPreview(
-                id=c.id,
-                quest_id=c.quest_id,
-                quest_title=quest_map[c.quest_id].title if c.quest_id in quest_map else c.quest_id,
-                card_type=c.card_type.value,
-                question=c.question,
-                due_at=c.due_at,
-                consecutive_again=c.consecutive_again,
-            )
-            for c in due_cards[:10]
-        ]
-
         return UiState(
-            version=2,
             updated_at=iso_utc(ts),
             augment_home=str(self.home),
             current_quest_id=self.get_current_quest_id(),
@@ -1248,7 +1204,6 @@ class AugmentDB:
             coach_agent=self.get_coach_agent(),
             stats=stats,
             quests=nodes,
-            due_preview=due_preview,
         )
 
     def export_ui_state(self, *, now: datetime | None = None) -> Path:

@@ -22,8 +22,6 @@ from augment.paths import quest_dir
 from augment.workspace import ensure_quest_workspace, sync_quest_and_parent_files
 
 MAX_CARD_ANSWER_CHARS = 120
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_EMPTY_BULLET_RE = re.compile(r"^[-*]\s*[^:：]{1,32}(?:（[^）]*）|\([^)]*\))?[:：]\s*$")
 
 
 def validate_card_quality(question: str, answer: str) -> None:
@@ -55,34 +53,19 @@ def add_quest(
     quest_id: str | None = None,
     refs: Iterable[QuestRef] | None = None,
 ) -> Quest:
-    """Add a quest or top-level long-term goal and sync workspace files + ui_state.json."""
+    """Thin wrapper over `create_node` for adding a quest or top-level long-term goal."""
     clean_q = question.strip()
     if not clean_q:
         raise ValueError("课题问题不能为空。")
-
-    parent_id: str | None = None
-    if not goal:
-        if parent_ref:
-            parent_id = db.resolve_quest(parent_ref).id
-        else:
-            root = db.get_quest("root")
-            if root is not None:
-                parent_id = root.id
-
-    clean_title = title.strip() if title and title.strip() else clean_q[:48]
-    kind = QuestKind.GOAL if goal else QuestKind.QUEST
-    quest = db.create_quest(
-        title=clean_title,
+    return create_node(
+        db,
+        title=title.strip() if title and title.strip() else clean_q[:48],
         question=clean_q,
-        parent_id=parent_id,
-        kind=kind,
+        kind=QuestKind.GOAL if goal else QuestKind.QUEST,
+        parent_ref=None if goal else parent_ref,
         quest_id=quest_id,
         refs=refs,
-        sync_ui=False,
     )
-    sync_quest_and_parent_files(db, quest.id)
-    db.export_ui_state()
-    return quest
 
 
 def create_node(
@@ -242,12 +225,10 @@ def prepare_study(
             f"「{quest.title}」({quest.id}) 是{kind_zh}分组节点，请先运行 `augment add --parent {quest.id}` 添加具体课题。"
         )
 
-    # Advance TODO/PARKED into appropriate working state; keep READY/SPLIT/DONE intact unless rework needed.
+    # Advance TODO into ACTIVE; keep READY/SPLIT/DONE intact unless rework needed.
     rework = bool(db.list_rework_cards(quest_id=quest.id))
     if quest.status == QuestStatus.TODO:
         quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
-    elif quest.status == QuestStatus.PARKED:
-        quest = resume_quest(db, quest.id, now=now, sync_ui=False)
     elif quest.status == QuestStatus.DONE and rework:
         quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
 
@@ -325,50 +306,6 @@ def format_teachback_conclusion(
     return conclusion.strip()
 
 
-def pass_quest(
-    db: AugmentDB,
-    quest_ref: str,
-    *,
-    conclusion: str = "",
-    mechanism: str = "",
-    motivation: str = "",
-    assumptions: str = "",
-    boundaries: str = "",
-    now: datetime | None = None,
-) -> tuple[Quest, Quest | None]:
-    """Pass a leaf quest after teach-back. Strictly rejects quests that have children."""
-    quest = db.resolve_quest(quest_ref)
-    children = db.get_children(quest.id)
-    if children:
-        raise ValueError("该课题已拆出子题，禁止直接 pass；请等全部子题通关后使用 merge 合并。")
-
-    final_conclusion = format_teachback_conclusion(
-        conclusion=conclusion,
-        mechanism=mechanism,
-        motivation=motivation,
-        assumptions=assumptions,
-        boundaries=boundaries,
-    )
-    if not final_conclusion:
-        raise ValueError("pass 通关需要提供结论（--conclusion 或 --motivation / --mechanism 摘要）。")
-
-    updated = db.transition_status(
-        quest.id,
-        QuestStatus.DONE,
-        conclusion=final_conclusion,
-        flush_timer=True,
-        now=now,
-        sync_ui=False,
-    )
-    sync_quest_and_parent_files(db, updated.id)
-    sync_coach_instructions(db, updated)
-    parent = db.get_quest(updated.parent_id) if updated.parent_id else None
-    if parent is not None:
-        sync_coach_instructions(db, parent)
-    db.export_ui_state(now=now)
-    return updated, parent
-
-
 def merge_quest(
     db: AugmentDB,
     quest_ref: str,
@@ -384,7 +321,7 @@ def merge_quest(
 
     children = db.get_children(quest.id)
     if not children:
-        raise ValueError(f"课题 {quest.id} 没有子题，请使用 pass 通关。")
+        raise ValueError(f"课题 {quest.id} 没有子题，请使用 finish 通关。")
 
     incomplete = [c for c in children if not c.is_done]
     if incomplete:
@@ -409,82 +346,6 @@ def merge_quest(
         sync_coach_instructions(db, parent)
     db.export_ui_state(now=now)
     return updated, parent
-
-
-def extract_conclusion_from_notes(notes_path: Path, *, max_chars: int = 800) -> str:
-    """Extract a concise non-empty conclusion from notes.md, ignoring blank template stubs."""
-    if not notes_path.is_file():
-        return "已完成学习与对话复盘（可在 notes.md 中补充总结）。"
-
-    raw = _HTML_COMMENT_RE.sub("", notes_path.read_text(encoding="utf-8"))
-    meaningful: list[str] = []
-    pending_heading: str | None = None
-
-    for raw_line in raw.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if line.startswith("# "):
-            continue
-        if line.startswith("> 问题：") or line.startswith("> 问题:"):
-            continue
-        if line.startswith("##"):
-            pending_heading = line
-            continue
-        if _EMPTY_BULLET_RE.match(line):
-            continue
-        if pending_heading is not None:
-            meaningful.append(pending_heading)
-            pending_heading = None
-        meaningful.append(line)
-
-    if not meaningful:
-        return "已完成学习与对话复盘（可在 notes.md 中补充总结）。"
-
-    text = "\n".join(meaningful).strip()
-    if len(text) > max_chars:
-        text = text[: max_chars - 1].rstrip() + "…"
-    return text
-
-
-def complete_quest_from_notes(
-    db: AugmentDB,
-    quest_ref: str,
-    *,
-    now: datetime | None = None,
-) -> tuple[Quest, Quest | None, str | None]:
-    """Complete a leaf quest directly from notes.md (one-click '完成本节' flow)."""
-    quest = db.resolve_quest(quest_ref)
-    if quest.kind in {QuestKind.GOAL, QuestKind.DOMAIN}:
-        raise ValueError(f"「{quest.title}」是分组节点，不能直接标记完成。")
-    if db.get_children(quest.id):
-        raise ValueError("该课题已拆出子题，请等子题全部完成后使用 merge 合并。")
-
-    notes_path = quest_dir(quest.id, db.home) / "notes.md"
-    conclusion = extract_conclusion_from_notes(notes_path)
-
-    if quest.status == QuestStatus.TODO:
-        quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
-    elif quest.status == QuestStatus.PARKED:
-        quest = resume_quest(db, quest.id, now=now, sync_ui=False)
-
-    if quest.status == QuestStatus.DONE:
-        updated = db.transition_status(
-            quest.id,
-            QuestStatus.DONE,
-            conclusion=conclusion,
-            flush_timer=True,
-            now=now,
-            sync_ui=False,
-        )
-        sync_quest_and_parent_files(db, updated.id)
-        sync_coach_instructions(db, updated)
-        parent = db.get_quest(updated.parent_id) if updated.parent_id else None
-        db.export_ui_state(now=now)
-        return updated, parent, db.recommend_quest_id()
-
-    updated, parent = pass_quest(db, quest.id, conclusion=conclusion, now=now)
-    return updated, parent, db.recommend_quest_id()
 
 
 _AUTO_SUMMARY_START = "<!-- augment:summary:start -->"
@@ -626,8 +487,6 @@ def finish_quest(
 
     if quest.status == QuestStatus.TODO:
         quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
-    elif quest.status == QuestStatus.PARKED:
-        quest = resume_quest(db, quest.id, now=now, sync_ui=False)
 
     updated = db.transition_status(
         quest.id,
@@ -680,85 +539,6 @@ def finish_quest(
             "suggested_markdown": hb_markdown,
         },
     }
-
-
-def park_quest(db: AugmentDB, quest_ref: str, *, now: datetime | None = None) -> Quest:
-    """Park a non-done quest."""
-    quest = db.resolve_quest(quest_ref)
-    updated = db.transition_status(
-        quest.id,
-        QuestStatus.PARKED,
-        flush_timer=True,
-        now=now,
-        sync_ui=False,
-    )
-    sync_quest_and_parent_files(db, updated.id)
-    sync_coach_instructions(db, updated)
-    db.export_ui_state(now=now)
-    return updated
-
-
-def resume_quest(
-    db: AugmentDB,
-    quest_ref: str,
-    *,
-    now: datetime | None = None,
-    sync_ui: bool = True,
-) -> Quest:
-    """Resume a parked (or done-for-rework) quest into its appropriate state."""
-    quest = db.resolve_quest(quest_ref)
-    if quest.status not in {QuestStatus.PARKED, QuestStatus.DONE}:
-        raise ValueError(f"课题 {quest.id} 当前状态为 {quest.status.value}，仅 parked 或 done 可 resume。")
-
-    children = db.get_children(quest.id)
-    if children and all(c.is_done for c in children) and quest.status == QuestStatus.PARKED:
-        target = QuestStatus.READY
-        allow_ready = True
-    elif children and not all(c.is_done for c in children):
-        target = QuestStatus.SPLIT
-        allow_ready = False
-    else:
-        target = QuestStatus.ACTIVE
-        allow_ready = False
-
-    updated = db.transition_status(
-        quest.id,
-        target,
-        allow_system_ready=allow_ready,
-        now=now,
-        sync_ui=False,
-    )
-    sync_quest_and_parent_files(db, updated.id)
-    sync_coach_instructions(db, updated)
-    if sync_ui:
-        db.export_ui_state(now=now)
-    return updated
-
-
-def add_card(
-    db: AugmentDB,
-    quest_ref: str,
-    *,
-    card_type: CardType,
-    question: str,
-    answer: str,
-) -> tuple[Card, Quest]:
-    """Validate card quality and add an idea or structure flashcard."""
-    validate_card_quality(question, answer)
-    quest = db.resolve_quest(quest_ref)
-    card = db.create_card(
-        quest_id=quest.id,
-        card_type=card_type,
-        question=question,
-        answer=answer,
-        sync_ui=False,
-    )
-    refreshed = db.get_quest(quest.id)
-    assert refreshed is not None
-    sync_quest_and_parent_files(db, refreshed.id)
-    sync_coach_instructions(db, refreshed)
-    db.export_ui_state()
-    return card, refreshed
 
 
 def review_card(

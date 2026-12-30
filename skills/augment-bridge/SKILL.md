@@ -27,7 +27,7 @@ Unless the user explicitly asked for direct execution, **summarize proposed tree
 
 ### 1) `get` — Read the tree or a single node
 ```bash
-augment _api get                # Full tree, stats, and due preview (JSON)
+augment _api get                # Full tree and stats (JSON)
 augment _api get <id>           # Single node with ancestors, children, cards, and notes_path
 ```
 

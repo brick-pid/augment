@@ -15,7 +15,6 @@ STATUS_ZH: dict[QuestStatus, str] = {
     QuestStatus.SPLIT: "已拆题",
     QuestStatus.READY: "待合并",
     QuestStatus.DONE: "已通关",
-    QuestStatus.PARKED: "已搁置",
 }
 
 

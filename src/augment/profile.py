@@ -17,7 +17,6 @@ _STATUS_ICON: dict[str, str] = {
     QuestStatus.SPLIT.value: "◇",
     QuestStatus.READY.value: "★",
     QuestStatus.DONE.value: "✓",
-    QuestStatus.PARKED.value: "◌",
 }
 
 

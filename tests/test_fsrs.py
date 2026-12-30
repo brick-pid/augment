@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from augment.db import AugmentDB
-from augment.fsrs import format_interval, is_due, preview_ratings
+from augment.fsrs import format_interval, preview_ratings
 from augment.models import CardType, parse_iso_utc
 
 
@@ -23,7 +23,6 @@ def test_fsrs_review_and_scheduling(tmp_path: Path) -> None:
             answer="保留更多关于 Y 的信息，压缩变弱。",
             due_at=t0,
         )
-        assert is_due(card, now=t0)
         assert len(db.list_due_cards(now=t0)) == 1
 
         previews = preview_ratings(card, now=t0)
@@ -37,16 +36,15 @@ def test_fsrs_review_and_scheduling(tmp_path: Path) -> None:
         assert log.rating == 3
         assert log.duration_ms == 4200
         assert parse_iso_utc(updated.due_at) > t0
-        assert not is_due(updated, now=t0)
         assert len(db.list_due_cards(now=t0)) == 0
 
         # After due passes, rate Again (1) -> increments lapses
         t1 = parse_iso_utc(updated.due_at) + timedelta(minutes=1)
-        assert is_due(updated, now=t1)
+        assert len(db.list_due_cards(now=t1)) == 1
         lapsed, _ = db.review_card(card.id, 1, now=t1)
         assert lapsed.reps == 2
         assert lapsed.lapses == 1
-        assert len(db.list_review_logs(card_id=card.id)) == 2
+        assert db.conn.execute("SELECT COUNT(*) FROM review_logs WHERE card_id = ?", (card.id,)).fetchone()[0] == 2
 
         with pytest.raises(ValueError):
             db.review_card(card.id, 5, now=t1)

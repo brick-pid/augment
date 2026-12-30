@@ -35,7 +35,6 @@ def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     assert res.exit_code == 0, res.output
     state = json.loads(res.output)
     assert state["stats"]["total_quests"] == 21
-    assert state["stats"]["split_quests"] == 4
     assert state["stats"]["todo_quests"] == 17
 
     # Study on a domain or goal container must fail cleanly with child suggestions
@@ -81,16 +80,36 @@ def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     assert split_data["parent"]["status"] == "split"
     sub1, sub2 = split_data["children"][0]["id"], split_data["children"][1]["id"]
 
-    # Attempting to pass parent with children must fail
-    bad_pass = runner.invoke(app, ["_coach", "pass", qid, "--conclusion", "bypass"])
-    assert bad_pass.exit_code != 0
+    # Attempting to finish parent with children must fail
+    bad_finish = runner.invoke(app, ["_coach", "finish", qid, "--conclusion", "bypass"])
+    assert bad_finish.exit_code != 0
 
-    # Study and pass both children -> parent automatically becomes ready
+    # Study and finish both children (with card quality gate check + valid card) -> parent becomes ready
     assert runner.invoke(app, ["study", sub1, "--no-herdr", "--json"]).exit_code == 0
-    assert runner.invoke(app, ["_coach", "pass", sub1, "--conclusion", "k 越大头部比值越接近 1。"]).exit_code == 0
+    bad_card = runner.invoke(
+        app,
+        ["_coach", "finish", sub1, "--conclusion", "k 越大头部比值越接近 1。", "--card", "idea::无问号卡片::短答"],
+    )
+    assert bad_card.exit_code != 0
+
+    res_f1 = runner.invoke(
+        app,
+        [
+            "_coach",
+            "finish",
+            sub1,
+            "--conclusion",
+            "k 越大头部比值越接近 1。",
+            "--card",
+            "idea::RRF 中平滑常数 k 增大时，融合结果更偏向什么？::弱化单路排名第一的权重优势，更偏向多路共同召回的共识文档。",
+        ],
+    )
+    assert res_f1.exit_code == 0, res_f1.output
+    cid = json.loads(res_f1.output)["cards_created"][0]["id"]
+
     assert runner.invoke(app, ["study", sub2, "--no-herdr", "--json"]).exit_code == 0
-    res_p2 = runner.invoke(app, ["_coach", "pass", sub2, "--conclusion", "压平头部后多路共识更容易胜出。"])
-    assert res_p2.exit_code == 0
+    res_p2 = runner.invoke(app, ["_coach", "finish", sub2, "--conclusion", "压平头部后多路共识更容易胜出。"])
+    assert res_p2.exit_code == 0, res_p2.output
     assert json.loads(res_p2.output)["parent"]["status"] == "ready"
 
     # Merge parent with synthesis
@@ -100,37 +119,6 @@ def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     )
     assert res_merge.exit_code == 0
     assert json.loads(res_merge.output)["quest"]["status"] == "done"
-
-    # Card quality gate rejects invalid cards
-    bad_card = runner.invoke(
-        app,
-        ["_coach", "add-card", qid, "--type", "idea", "--question", "无问号卡片", "--answer", "短答"],
-    )
-    assert bad_card.exit_code != 0
-
-    # Valid card succeeds
-    res_card = runner.invoke(
-        app,
-        [
-            "_coach",
-            "add-card",
-            qid,
-            "--type",
-            "idea",
-            "--question",
-            "RRF 中平滑常数 k 增大时，融合结果更偏向什么？",
-            "--answer",
-            "弱化单路排名第一的权重优势，更偏向多路共同召回的共识文档。",
-        ],
-    )
-    assert res_card.exit_code == 0
-    cid = json.loads(res_card.output)["card"]["id"]
-
-    # Park & resume work on another quest
-    assert runner.invoke(app, ["_coach", "park", "dreaming-conflict"]).exit_code == 0
-    res_resume = runner.invoke(app, ["_coach", "resume", "dreaming-conflict"])
-    assert res_resume.exit_code == 0
-    assert json.loads(res_resume.output)["quest"]["status"] == "active"
 
     # Review API
     due_data = json.loads(runner.invoke(app, ["_api", "due"]).output)

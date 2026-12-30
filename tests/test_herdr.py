@@ -20,8 +20,6 @@ from augment.herdr import (
     install_herdr_assets,
     open_study_in_herdr,
     parse_agy_conversations,
-    request_coach_summary_in_herdr,
-    save_active_notes_in_herdr,
 )
 
 
@@ -321,55 +319,6 @@ def test_notes_save_failure_and_unknown_editor_abort_switch(tmp_path: Path, monk
         assert db.get_current_quest_id() == q2.id
 
 
-def test_request_coach_summary_and_save_notes_before_complete(tmp_path: Path, monkeypatch) -> None:
-    herdr_home = tmp_path / "herdr-app"
-    monkeypatch.setenv("HERDR_APP_HOME", str(herdr_home))
-
-    state: dict = {
-        "layout": "augment",
-        "spaces": [],
-        "hc_terminals": [],
-        "next_tab": 1,
-        "next_term": 1,
-    }
-    fake_runner = _make_fake_herdr_runner(state)
-
-    with AugmentDB(home=tmp_path / "data") as db:
-        q1 = workflow.add_quest(db, question="Why steer works?", title="Steer")
-        r1 = open_study_in_herdr(db, q1, runner=fake_runner, sleep_fn=lambda _: None)
-
-        # Request summary sends one-shot wrap-up prompt (notes.md + add-card + pass + Heptabase create/place)
-        res = request_coach_summary_in_herdr(db, q1, runner=fake_runner)
-        assert res["ok"] is True
-        assert res["coach_terminal"] == r1.coach_terminal
-        send_calls = [c for c in state["calls"] if c[:2] == ["hc", "send"]]
-        assert len(send_calls) == 1
-        assert send_calls[0][2] == r1.coach_terminal
-        assert "notes.md" in send_calls[0][3]
-        assert "augment _coach pass" in send_calls[0][3]
-        assert "augment _coach add-card" in send_calls[0][3]
-        assert "heptabase-mcp" in send_calls[0][3]
-        assert "create_object" in send_calls[0][3]
-
-        # When already linked to a Heptabase card, prompt instructs in-place update (`edit_note_card_content`)
-        linked_q1 = db.set_quest_heptabase(q1.id, "11111111-2222-4333-8444-555555555555")
-        request_coach_summary_in_herdr(db, linked_q1, runner=fake_runner)
-        send_calls2 = [c for c in state["calls"] if c[:2] == ["hc", "send"]]
-        assert "edit_note_card_content" in send_calls2[-1][3]
-        assert "11111111-2222-4333-8444-555555555555" in send_calls2[-1][3]
-
-        # If Coach is working, requesting summary raises CoachBusyError
-        for t in state["hc_terminals"]:
-            if t["address"] == r1.coach_terminal:
-                t["status"] = {"state": "working"}
-        with pytest.raises(CoachBusyError):
-            request_coach_summary_in_herdr(db, q1, runner=fake_runner)
-
-        # save_active_notes_in_herdr auto-saves Vim buffer cleanly before completion
-        saved = save_active_notes_in_herdr(db, runner=fake_runner, sleep_fn=lambda _: None)
-        assert r1.notes_terminal in saved
-
-
 def test_parse_agy_conversations_and_quest_session_binding_resume(tmp_path: Path, monkeypatch) -> None:
     sample = (
         "Saved conversations: 2 (total 2.1 MB)\n\n"
@@ -428,7 +377,6 @@ def test_parse_agy_conversations_and_quest_session_binding_resume(tmp_path: Path
         ui = db.build_ui_state()
         q1_node = next(n for n in ui.quests if n.id == q1.id)
         assert q1_node.has_coach_session is True
-        assert q1_node.coach_session_id == u_q1
 
         # 4. Explicit `new_session=True` clears binding and launches fresh `-i`
         r4 = open_study_in_herdr(db, q1, agent="agy", new_session=True, runner=fake_runner, sleep_fn=lambda _: None)
