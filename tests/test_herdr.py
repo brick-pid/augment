@@ -168,6 +168,7 @@ def _make_fake_herdr_runner(state: dict):
         if argv[:3] == ["herdr-app", "do", "terminal.open"]:
             payload = json.loads(argv[3])
             state.setdefault("opened_argvs", []).append(payload.get("argv"))
+            state.setdefault("opened_folders", []).append((payload.get("name"), payload.get("folder")))
             term_id = f"t{state['next_term']}"
             state["next_term"] += 1
             pane_id = f"p-{term_id}"
@@ -269,6 +270,14 @@ def test_single_dojo_preserves_tab_saves_vim_and_guards_working(tmp_path: Path, 
         assert len(live_coaches) == 1
         assert live_coaches[0]["address"] == r2.coach_terminal
         assert r1.coach_terminal in r2.killed_coaches
+
+        # Coach always launches in the shared `quests/` workspace root (trust once for all quests!)
+        # while `quests/AGENTS.md` tracks the active quest (`q2`).
+        shared_root = str((tmp_path / "data" / "quests").resolve())
+        coach_folders = [folder for name, folder in state["opened_folders"] if name and name.startswith("Coach")]
+        assert len(coach_folders) == 2 and all(f == shared_root for f in coach_folders)
+        root_agents = (tmp_path / "data" / "quests" / "AGENTS.md").read_text(encoding="utf-8")
+        assert q2.id in root_agents and str(tmp_path / "data" / "quests" / q2.id / "notes.md") in root_agents
 
 
 def test_notes_save_failure_and_unknown_editor_abort_switch(tmp_path: Path, monkeypatch) -> None:

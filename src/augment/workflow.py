@@ -253,7 +253,7 @@ def prepare_study(
 
     quest = db.start_study_timer(quest.id, now=now)
     ensure_quest_workspace(db, quest.id)
-    sync_coach_instructions(db, quest, agent=agent)
+    sync_coach_instructions(db, quest, agent=agent, sync_workspace_root=True)
     db.set_current_quest_id(quest.id, sync_ui=True)
     return quest
 

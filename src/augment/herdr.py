@@ -18,7 +18,7 @@ from typing import Any, Callable
 from augment.coach import build_coach_argv, build_notes_argv, normalize_agent_name, sync_coach_instructions
 from augment.db import AugmentDB
 from augment.models import Quest
-from augment.paths import herdr_app_home, herdr_assets_dir, quest_dir
+from augment.paths import herdr_app_home, herdr_assets_dir, quest_dir, quests_root
 from augment.workspace import ensure_quest_workspace
 
 AUGMENT_LAYOUT_NAME = "augment"
@@ -851,7 +851,7 @@ def request_coach_summary_in_herdr(
     runner: RunnerFn = default_runner,
 ) -> dict[str, Any]:
     """Send a one-click wrap-up prompt to the live Coach terminal so it drafts notes.md + cards."""
-    sync_coach_instructions(db, quest)
+    sync_coach_instructions(db, quest, sync_workspace_root=True)
     coaches = [t for t in _list_hc_terminals_by_role("coach", runner, include_all=False) if t.get("state") == "live"]
     target: dict[str, Any] | None = None
     for c in coaches:
@@ -886,10 +886,11 @@ def request_coach_summary_in_herdr(
             f"最后调用 `augment _coach link-heptabase {quest.id} --card-id <id> --whiteboard-id <wb_id>` 绑定。"
         )
 
+    notes_path = quest_dir(quest.id, db.home) / "notes.md"
     if quest.is_done:
         prompt = (
             f"我刚补充聊完已通关课题「{quest.title}」(`{quest.id}`)，已授权你直接执行本次「提炼总结」："
-            "1) 把刚才新讨论的核心收获补充整理进本目录的 notes.md（务必保留我已有的笔记内容，方便我微调）；"
+            f"1) 把刚才新讨论的核心收获补充整理进 `{notes_path}`（务必保留我已有的笔记内容，方便我微调）；"
             "2) 如有新的关键盲点或概念，补充提炼 1–2 张核心复习卡片调用 `augment _coach add-card` 写入 FSRS 复习库；"
             f"3) {hb_step}"
             "完成后简短汇报你补充的要点及 Heptabase 同步位置即可。"
@@ -897,7 +898,7 @@ def request_coach_summary_in_herdr(
     else:
         prompt = (
             f"我懂了，已授权你直接执行当前课题「{quest.title}」(`{quest.id}`) 的一键「提炼总结」收尾（请遵循最新 AGENTS.md，无需再次追问确认）："
-            "1) 基于我们刚才讨论的核心动机（Motivation）与实现机制（Mechanism），起草一份精炼总结写入本目录的 notes.md"
+            f"1) 基于我们刚才讨论的核心动机（Motivation）与实现机制（Mechanism），起草一份精炼总结写入 `{notes_path}`"
             "（务必保留我已手写的内容，方便我在中栏直接微调）；"
             "2) 提炼 1–2 张核心复习卡片（思想卡/结构卡，每张严格 1 个问号、答案 ≤ 120 字），直接调用 `augment _coach add-card` 写入 FSRS 复习库；"
             "3) 直接调用 `augment _coach pass`（传 `--motivation` 与 `--mechanism`，可选 `--assumptions`/`--boundaries`）将本课题标记为已完成；"
@@ -958,8 +959,10 @@ def open_study_in_herdr(
     """
     ensure_herdr_mods_up_to_date()
     qdir = ensure_quest_workspace(db, quest.id)
+    coach_root = quests_root(db.home)
+    coach_root.mkdir(parents=True, exist_ok=True)
     coach_name = normalize_agent_name(agent or db.get_coach_agent())
-    sync_coach_instructions(db, quest, agent=coach_name)
+    sync_coach_instructions(db, quest, agent=coach_name, sync_workspace_root=True)
 
     # 1. Guard: refuse to interrupt a working Coach unless confirmed (`force=True`).
     existing_terms = _list_hc_augment_terminals(runner)
@@ -1144,7 +1147,8 @@ def open_study_in_herdr(
     if notes_pane:
         runner(["herdr-app", "do", "pane.focus", "--pane", notes_pane])
 
-    # Open Coach pane to the right of the full-width notes pane (50/50 split).
+    # Open Coach pane to the right of the full-width notes pane (50/50 split),
+    # rooted in the shared `quests/` workspace so the user only grants folder trust ONCE.
     coach_created = _run_json(
         [
             "herdr-app",
@@ -1153,7 +1157,7 @@ def open_study_in_herdr(
             json.dumps(
                 {
                     "place": "right",
-                    "folder": str(qdir),
+                    "folder": str(coach_root),
                     "name": f"Coach · {coach_name}",
                     "argv": coach_argv,
                 }

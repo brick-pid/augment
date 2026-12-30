@@ -12,7 +12,7 @@ from pathlib import Path
 
 from augment.db import AugmentDB, _live_study_seconds
 from augment.models import Quest, QuestStatus, utc_now
-from augment.paths import quest_dir
+from augment.paths import quest_dir, quests_root
 from augment.workspace import STATUS_ZH
 
 SUPPORTED_AGENTS = ("agy", "claude", "codex", "pi", "gemini")
@@ -128,9 +128,9 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
    - 优先结合一个**具体场景、真实 case、反例或对比例子**铺好上下文，再抛出 **1 个聚焦的问题**引导用户自己做出判断或推导；每次根据用户的回答顺势拆解、肯定到位的地方，再递进到下一个关键节点。
    - 如果用户明确要求直接解释某个概念、查资料、看背景或写实验代码，痛快给出清晰直接的回答，不要硬憋着不说。
 2. **`notes.md` 与写操作边界**：
-   - 可随时读取本目录的 `notes.md`（尤其是里面的工作锚点、核心概念与资料导读）来构造贴近实际的 case；平时讨论不要擅自改写 `notes.md`，仅在用户要求写总结或收尾时写入（务必保留用户已手写的内容）。
+   - 可随时读取当前课题的笔记文件 `{qdir / "notes.md"}`（尤其是里面的工作锚点、核心概念与资料导读）来构造贴近实际的 case；平时讨论不要擅自改写该 `notes.md`，仅在用户要求写总结或收尾时写入（务必保留用户已手写的内容）。
    - 调用会修改状态的 `augment _coach` 命令前先征得用户确认；**唯独当用户明确说「学会了 / 懂了 / 提炼总结 / 帮我总结 / 收尾」时，视为已授权一键收尾（无需二次确认）**：
-     1. 调用 `augment _coach finish {quest.id}`，把核心总结（重点围绕动机与实现机制，假设/边界如聊到可顺带记录）安全写入 `notes.md`、可选生成 1–2 张核心复习卡（严格 1 个问号、答案 ≤ 120 字）、标记本节完成，并拿到 `heptabase_sync` 载荷。
+     1. 调用 `augment _coach finish {quest.id}`，把核心总结（重点围绕动机与实现机制，假设/边界如聊到可顺带记录）安全写入 `{qdir / "notes.md"}`、可选生成 1–2 张核心复习卡（严格 1 个问号、答案 ≤ 120 字）、标记本节完成，并拿到 `heptabase_sync` 载荷。
      2. 若当前会话可用 `heptabase-mcp`，直接用返回的 `heptabase_sync` 同步为 1 张 Heptabase 笔记卡（首次同步先 `read_space_instructions` → `create_object(objectType="card")` → `place_whiteboard_objects(destination={{"type": "auto"}})` → `augment _coach link-heptabase {quest.id} --card-id <id> --whiteboard-id <wb_id>`；已有卡片 ID 时先 `read_object` 再 `edit_note_card_content` 原地更新；未挂载则跳过）。
 
 ## 当前课题
@@ -142,7 +142,8 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 - **Heptabase 卡片 ID**: {f"`{quest.heptabase_card_id}`" + (f"（白板 `{quest.heptabase_whiteboard_id}`）" if quest.heptabase_whiteboard_id else "") if quest.heptabase_card_id else "尚未同步"}
 - **核心问题**: {quest.question}
 - **当前结论**: {quest.conclusion or "尚未形成"}
-- **工作目录**: `{qdir}`（含 `quest.md`、`notes.md`、`lab/`）
+- **课题目录**: `{qdir}`（含 `quest.md`、`notes.md`、`lab/`）
+- **课题笔记**: `{qdir / "notes.md"}`
 {rework_section}{duration_hint}
 ### 父题路径
 {ancestor_lines}
@@ -175,14 +176,35 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 """
 
 
-def sync_coach_instructions(db: AugmentDB, quest: Quest, *, agent: str | None = None) -> Path:
-    """Write the Coach instruction file into the quest directory."""
+def sync_coach_instructions(
+    db: AugmentDB,
+    quest: Quest,
+    *,
+    agent: str | None = None,
+    sync_workspace_root: bool | None = None,
+) -> Path:
+    """Write Coach instructions into the quest folder and (for the active quest) the shared quests root.
+
+    Keeping a single shared `quests/` workspace root for Coach lets the user trust ONE folder once
+    in `agy` / `claude` / `codex` instead of re-trusting every individual quest subdirectory.
+    """
     chosen = normalize_agent_name(agent or db.get_coach_agent())
     filename = AGENT_INSTRUCTION_FILES.get(chosen, "AGENTS.md")
+    content = render_coach_instructions(db, quest)
     qdir = quest_dir(quest.id, db.home)
     qdir.mkdir(parents=True, exist_ok=True)
     target = qdir / filename
-    target.write_text(render_coach_instructions(db, quest), encoding="utf-8")
+    target.write_text(content, encoding="utf-8")
+
+    should_sync_root = (
+        sync_workspace_root
+        if sync_workspace_root is not None
+        else db.get_current_quest_id() == quest.id
+    )
+    if should_sync_root:
+        root = quests_root(db.home)
+        root.mkdir(parents=True, exist_ok=True)
+        (root / filename).write_text(content, encoding="utf-8")
     return target
 
 
