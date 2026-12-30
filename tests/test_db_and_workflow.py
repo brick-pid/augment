@@ -156,9 +156,9 @@ def test_workflow_constraints_split_pass_merge_park_resume(tmp_path: Path) -> No
         # Daily recommendation prioritizes READY quest
         assert db.recommend_quest_id() == parent.id
 
-        # Opening prompt for READY parent immediately demands merge derivation
+        # Opening prompt for READY parent mentions merge review back to parent
         opening = build_opening_prompt(db, p_after_2)
-        assert "合并检验" in opening and "推出父题" in opening
+        assert "合并复盘" in opening and "父题" in opening
 
         # Merge rejects empty synthesis
         with pytest.raises(ValueError, match="synthesis"):
@@ -230,9 +230,9 @@ def test_card_quality_gate_rework_and_study_duration(tmp_path: Path) -> None:
         assert ib_flushed is not None
         assert ib_flushed.study_seconds >= 35 * 60
         instructions = render_coach_instructions(db, ib_flushed)
-        assert "30 分钟" in instructions
+        assert "35 分钟" in instructions and "拆" in instructions
         opening_30 = build_opening_prompt(db, ib_flushed)
-        assert "30 分钟" in opening_30 and "拆" in opening_30
+        assert "35 分钟" in opening_30 and "拆" in opening_30
 
         # Workspace quest.md includes refs
         qdir = ensure_quest_workspace(db, "info-bottleneck")
@@ -251,8 +251,9 @@ def test_coach_instructions_enforce_confirm_and_readonly_notes(tmp_path: Path) -
         assert "确认" in instructions
         assert "notes.md" in instructions and "保留用户已手写的内容" in instructions
         assert "augment _coach finish" in instructions
-        assert "动机" in instructions and "实现机制即可通关" in instructions
-        assert "假设与边界为可选延伸" in instructions
+        assert "场景、例子或真实 case" in instructions
+        assert "默认只追问，不直接给答案" not in instructions
+        assert "苏格拉底" not in build_opening_prompt(db, q)
         # Auto mode preserved on default agy launch
         argv = build_coach_argv(db, q, agent="agy", platform="darwin")
         assert "agy" in argv[2] and "-i" in argv[2]

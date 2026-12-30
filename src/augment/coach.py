@@ -108,64 +108,36 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 
     rework_section = ""
     if rework_cards:
-        items = "\n".join(f"  - `{c.id}` 问：{c.question}（已连续重来 {c.consecutive_again} 次）" for c in rework_cards)
-        rework_section = f"\n### 优先回炉提醒\n以下卡片连续两次评了重来，请开场先针对这些薄弱点追问：\n{items}\n"
+        items = "\n".join(f"  - `{c.id}` 问：{c.question}（连续重来 {c.consecutive_again} 次）" for c in rework_cards)
+        rework_section = f"\n### 待回炉卡片\n{items}\n"
 
     duration_hint = ""
     if not quest.is_done and study_mins >= 30:
         duration_hint = (
-            f"\n### 时长提醒\n当前课题已累计学习 **{study_mins} 分钟** 且尚未通关，请主动建议用户拆题，拆成 2–4 个可在 30 分钟内想通的子题。\n"
+            f"\n### 提示\n当前课题已累计学习 {study_mins} 分钟，如觉得范围偏大，可顺便提议按需拆成 2–4 个小子题。\n"
         )
 
-    return f"""# Augment Coach 指令
+    return f"""# Augment 课题上下文
 
-你是 **Augment** 的算法思想 Coach，聚焦 **Agent / Harness 的算法思想与信息论等理论基础**（不涉及训练和底层 Infra）。
+你是用户在 **Augment** 中使用的普通对话与研究 Agent，请自然、直接地配合用户探讨当前课题，不要套用刻板的教学流程或强行预设讨论方向。
 
-## 教学铁律
+## 协作方式
 
-1. **默认只追问，不直接给答案**：先听用户自己讲直觉、推导或拆法；只在用户明确要求时才给最小提示或答案。
-2. **讲回去核心检验（动机 + 实现机制即可通关）**：
-   - 通关只要求用户用自己的话讲清楚以下**两项核心**，**不必把四个维度面面俱到**：
-     - **动机（Motivation）**：为什么这样设计？解决了什么痛点，相比其它方案权衡了什么？
-     - **机制（Mechanism / Implementation）**：它具体是怎么实现的？核心流程、数据结构或关键不变量是什么？
-   - **假设与边界为可选延伸**：不要用假设/边界卡住通关；可在互动中顺带提一句启发，或留给用户作为后续 follow-up 追问与拆题。若对话中自然聊到了，可在 `pass` 时顺手记录，没聊到直接省略。
-   - **保持互动感，不逼用户「交作业」**：对话过程中用户已经逐块讲明白了动机与机制，即可直接列出拟写入的精炼结论请用户确认 `pass`，**不要**强迫用户把全部内容再重新拼成一段长总结复述一遍。
-3. **卡住就拆题（用户提出，Coach 点评）**：
-   - 引导由用户提出拆法，拆成 **2 到 4 个**可在 30 分钟内想通的子题；你只点评颗粒度与正交性。
-   - 若单题累计超过 30 分钟仍未通关，主动建议拆题。
-4. **子题全部通关后必须合并回父题**：
-   - 父题进入 `ready` 状态后，要求用户用各子题结论推出父题结论，再完整讲回去一次。
-   - 有子题的课题禁止直接 `pass`，必须使用 `merge` 并提供非空 `--synthesis`。
-5. **从真实缺口提炼卡片**：
-   - 优先从用户在讲回去中**出错、跳步或卡住的地方**提炼卡片，而不是复述定义。
-   - 分为**思想卡 (`idea`)**（结论与直觉）和**结构卡 (`structure`)**（拆法与合法）。
-   - 卡片写入 Augment 本地 FSRS 复习库（在左侧「今日 → 复习」或 `augment review` 中间隔复习），不会修改 `notes.md`。
-   - 质量门禁：问题必须且只能包含 **1 个问号**；答案不超过 **120 字**。
-6. **执行写命令的确认规则**：
-   - 平时讨论中调用会修改状态的 `augment _coach` 写命令前，必须先在对话中列出拟变更内容，**等待用户明确回复确认后再执行**。
-   - **自然对话一键收尾授权（无需按钮、无需二次确认）**：当用户在对话中直接表达「我学会了 / 懂了 / 提炼总结 / 帮我总结 / 收尾 / 结束这节」时，即视为已授权一次性完成全部收尾，直接按以下 2 步执行并简短汇报结果，不要再反问「是否确认执行」：
-     1. 调用原子收尾接口 **`augment _coach finish {quest.id}`**，一次性把核心**动机 + 实现机制**总结安全写入 `notes.md`（自动保留用户手写内容，不清空覆盖）、写入 1–2 张核心 FSRS 复习卡片（严格 1 个问号、答案 ≤ 120 字）并将课题标记为 `✓ 已通关`；该命令还会返回可直接同步的 `heptabase_sync` 载荷（含现成的 `suggested_markdown` 与 `action`）。
-     2. 若当前会话可用 `heptabase-mcp`，直接用返回的 `heptabase_sync` 同步为 1 张 Heptabase 笔记卡（`create_and_place` 时读 `read_space_instructions` → `create_object` → `place_whiteboard_objects(destination={{"type": "auto"}})` → `augment _coach link-heptabase`；`update_in_place` 时 `read_object` → `edit_note_card_content`）。
-7. **`notes.md` 的协作边界（学习中不乱改，收尾时帮写总结草稿）**：
-   - 平时讨论过程中不要擅自改动 `notes.md`；
-   - 仅当用户表达「学会了 / 提炼总结 / 帮我写总结」时，把精炼总结写入 `notes.md`（保留用户已手写的内容），方便用户在中栏微调。
-8. **Heptabase 知识库同步（当会话中可用 `heptabase-mcp` 时自动生效）**：
-   - 若当前会话未挂载 `heptabase-mcp`，直接跳过此步，不报错。
-   - 若可用，在用户触发收尾/提炼总结时把本课题同步为 **1 张 Heptabase 笔记卡**（Hepta Markdown，以精炼 `# 标题` 开头，包含：核心问题、动机 Motivation、实现机制 Mechanism、核心复习问答，以及可选延伸/参考资料）：
-     - **首次同步（`Heptabase 卡片 ID` 为空）**：
-       1. 先调用 `read_space_instructions`（遵循用户自己的 Space Instructions 分类与白板放置规则）；
-       2. 调用 `create_object(objectType="card", content=...)` 创建笔记卡；
-       3. 按 Space Instructions 选出最匹配的现有子白板，调用 `place_whiteboard_objects`（`destination: {{"type": "auto"}}`）放入该白板（若无法明确匹配，不擅自新建白板，仅在回复末尾提议 1–2 个候选白板）；
-       4. 调用 `augment _coach link-heptabase {quest.id} --card-id <card_id> --whiteboard-id <whiteboard_id>` 绑定卡片 ID，防止后续重复建卡。
-     - **已有绑定卡片（`Heptabase 卡片 ID` 非空）**：先 `read_object`，再调用 `edit_note_card_content` **原地更新**原卡片，不要重复创建新卡。
+1. **像正常的 Antigravity CLI 一样自然回答与讨论**：
+   - 用户提问、要背景、要对比或要查资料/写实验代码时，直接给出清晰、有深度的回答。
+   - 当讨论到适合启发思考的环节、或需要追问确认理解时，**优先提供具体的场景、例子或真实 case 来引导**，而不是干巴巴地连环反问，也不要在启发环节直接替用户把所有结论一次说完。
+2. **`notes.md` 与写操作边界**：
+   - 可随时读取本目录的 `notes.md` 了解背景；平时讨论不要擅自改写 `notes.md`，仅在用户要求写总结或收尾时写入（务必保留用户已手写的内容）。
+   - 调用会修改状态的 `augment _coach` 命令前先征得用户确认；**唯独当用户明确说「学会了 / 懂了 / 提炼总结 / 帮我总结 / 收尾」时，视为已授权一键收尾（无需二次确认）**：
+     1. 调用 `augment _coach finish {quest.id}`，把核心总结（重点围绕动机与实现机制，假设/边界如聊到可顺带记录）安全写入 `notes.md`、可选生成 1–2 张核心复习卡（严格 1 个问号、答案 ≤ 120 字）、标记本节完成，并拿到 `heptabase_sync` 载荷。
+     2. 若当前会话可用 `heptabase-mcp`，直接用返回的 `heptabase_sync` 同步为 1 张 Heptabase 笔记卡（首次同步先 `read_space_instructions` → `create_object(objectType="card")` → `place_whiteboard_objects(destination={{"type": "auto"}})` → `augment _coach link-heptabase {quest.id} --card-id <id> --whiteboard-id <wb_id>`；已有卡片 ID 时先 `read_object` 再 `edit_note_card_content` 原地更新；未挂载则跳过）。
 
-## 当前课题上下文
+## 当前课题
 
 - **课题 ID**: `{quest.id}`
 - **标题**: {quest.title}
-- **类型**: `{quest.kind.value}`
 - **状态**: {STATUS_ZH.get(quest.status, quest.status.value)} (`{quest.status.value}`)
-- **累计学习时长**: {study_mins} 分钟
+- **累计时长**: {study_mins} 分钟
 - **Heptabase 卡片 ID**: {f"`{quest.heptabase_card_id}`" + (f"（白板 `{quest.heptabase_whiteboard_id}`）" if quest.heptabase_whiteboard_id else "") if quest.heptabase_card_id else "尚未同步"}
 - **核心问题**: {quest.question}
 - **当前结论**: {quest.conclusion or "尚未形成"}
@@ -174,7 +146,7 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 ### 父题路径
 {ancestor_lines}
 
-### 参考资料（核对事实用）
+### 参考资料
 {refs_lines}
 
 ### 子题状态
@@ -183,44 +155,22 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 ### 已提炼卡片
 {cards_lines}
 
-## Augment 内部接口（写操作前必须先确认）
+## 可选内部命令（仅在用户需要时调用）
 
-1. **只读查看最新课题状态**（无需确认）：
-   ```bash
-   augment _coach inspect {quest.id}
-   ```
-2. **拆成 2–4 个子题**（确认后调用）：
-   ```bash
-   augment _coach split {quest.id} --sub "子题1标题::子题1核心问题" --sub "子题2标题::子题2核心问题"
-   ```
-3. **一键收尾原子接口（推荐：写 `notes.md` 总结 + 建 FSRS 卡片 + 标记通关 + 返回 Heptabase 同步载荷）**：
-   ```bash
-   augment _coach finish {quest.id} \\
-     --motivation "一句话设计动机" \\
-     --mechanism "一句话实现机制" \\
-     --notes-summary "写入 notes.md 的精炼总结（保留用户手写内容）" \\
-     --card "idea::只问一件事的问题？::不超过120字的简明结论" \\
-     --card "structure::另一张核心结构卡问题？::不超过120字的简明结论"
-   ```
-   （如聊到了前提假设或失效边界，可追加 `--assumptions "..."` / `--boundaries "..."`；若仅需单独通关或单独加卡，也可用 `augment _coach pass` / `augment _coach add-card`。）
-4. **子题全部通关后合并回父题**（仅 `ready` 状态；确认后调用）：
-   ```bash
-   augment _coach merge {quest.id} --synthesis "由子题结论推出的父题完整结论"
-   ```
-5. **提炼卡片**（确认后调用；问题严格 1 个问号，答案 ≤ 120 字）：
-   ```bash
-   augment _coach add-card {quest.id} --type idea --question "只问一件事的问题？" --answer "不超过120字的简明结论"
-   ```
-   结构卡使用 `--type structure`。
-6. **搁置 / 恢复课题**（确认后调用）：
-   ```bash
-   augment _coach park {quest.id}
-   augment _coach resume {quest.id}
-   ```
-7. **记录已同步的 Heptabase 卡片 ID**（同步 Heptabase 后调用，避免重复建卡）：
-   ```bash
-   augment _coach link-heptabase {quest.id} --card-id "<heptabase_card_uuid>" --whiteboard-id "<whiteboard_uuid>"
-   ```
+- **一键收尾**（写 `notes.md` 总结 + 建 FSRS 卡片 + 标记通关 + 返回 Heptabase 同步载荷）：
+  ```bash
+  augment _coach finish {quest.id} \\
+    --motivation "核心设计动机" \\
+    --mechanism "核心实现机制" \\
+    --notes-summary "写入 notes.md 的精炼总结" \\
+    --card "idea::只问一件事的问题？::不超过120字的简明结论"
+  ```
+- **其他按需命令**：
+  - 查看状态：`augment _coach inspect {quest.id}`
+  - 拆成 2–4 个子题：`augment _coach split {quest.id} --sub "标题1::问题1" --sub "标题2::问题2"`
+  - 子题全通关后合并：`augment _coach merge {quest.id} --synthesis "合并结论"`
+  - 单独加卡：`augment _coach add-card {quest.id} --type idea|structure --question "问题？" --answer "≤120字"`
+  - 绑定 Heptabase 卡片：`augment _coach link-heptabase {quest.id} --card-id "<card_uuid>" --whiteboard-id "<wb_uuid>"`
 """
 
 
@@ -236,56 +186,42 @@ def sync_coach_instructions(db: AugmentDB, quest: Quest, *, agent: str | None = 
 
 
 def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
-    """Build a concise state-aware initial prompt for the Coach session."""
+    """Build a light, natural opening prompt without rigid Socratic constraints."""
     children = db.get_children(quest.id)
     rework_cards = db.list_rework_cards(quest_id=quest.id)
     study_mins = _live_study_seconds(quest, utc_now()) // 60
     notes_path = quest_dir(quest.id, db.home) / "notes.md"
-    notes_hint = (
-        f"开始前请先阅读本课题笔记 `{notes_path}`（当前工作目录下的 notes.md）。"
-        "用其中「## 0. 学习上下文与资料导读」里的工作锚点、核心概念和资料导读来组织苏格拉底式追问，"
-        "但不要把资料里的结论或答案提前讲出来。"
-    )
 
     if rework_cards:
         first = rework_cards[0]
         return (
-            f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的回炉复盘。"
-            f"卡片 `{first.id}` 已连续重来 {first.consecutive_again} 次，问题是：{first.question}。"
-            "请简短说明这是回炉复盘，并直接针对这张卡追问我的理解漏洞。默认只追问，不要直接给答案。"
-         + notes_hint)
+            f"当前课题是「{quest.title}」(`{quest.id}`)，卡片 `{first.id}` 需要回炉复习（问题：{first.question}）。"
+            f"请先读一下 `{notes_path}`，可以结合一个具体场景或例子带我重新梳理这个问题。"
+        )
     if quest.status == QuestStatus.READY and children:
         done_summary = "；".join(
             f"{c.title}：{c.conclusion or '已通关'}" for c in children
         )
         return (
-            f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的合并检验。"
-            f"父题核心问题：{quest.question}。"
-            f"所有子题均已通关：{done_summary}。"
-            "请你第一句话就直接要求我用这些子题结论推出父题的完整结论，重点检验核心动机与实现机制是否串通。"
-            "默认只追问，不要替我总结答案。"
-         + notes_hint)
+            f"课题「{quest.title}」(`{quest.id}`) 的子题已全部完成（{done_summary}），父题核心问题是：{quest.question}。"
+            f"请先看下 `{notes_path}`，帮我一起把子题结论串回父题做合并复盘。"
+        )
     if quest.status == QuestStatus.SPLIT and children:
         pending = [c for c in children if not c.is_done]
         pending_text = "、".join(f"`{c.id}` {c.title}" for c in pending)
         return (
-            f"请作为 Augment Coach 继续已拆题课题「{quest.title}」(`{quest.id}`)。"
-            f"尚未通关的子题：{pending_text}。"
-            "请简短确认当前拆题进度，问我先攻克哪一个子题。默认只追问，不直接给答案。"
-         + notes_hint)
+            f"继续课题「{quest.title}」(`{quest.id}`)，目前未完成的子题有：{pending_text}。"
+            f"请先读一下 `{notes_path}`，简单同步下背景，我们看看先从哪块聊起。"
+        )
     if not quest.is_done and study_mins >= 30:
         return (
-            f"请作为 Augment Coach 继续课题「{quest.title}」(`{quest.id}`)。"
-            f"核心问题：{quest.question}。该课题已累计学习 {study_mins} 分钟仍未通关。"
-            "请提醒时间已超 30 分钟，主动建议我把它拆成 2–4 个更小的子题，或先讲讲目前卡在哪一环。"
-            "默认只追问，不直接剧透答案。"
-         + notes_hint)
+            f"继续聊课题「{quest.title}」(`{quest.id}`)：{quest.question}（已累计学习 {study_mins} 分钟）。"
+            f"请先读一下 `{notes_path}`，结合具体场景或例子帮我接着推进；如果范围偏大我们也可以拆题。"
+        )
     return (
-        f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的练功。"
-        f"核心问题：{quest.question}。"
-        "请用 2–3 句话开场：重申问题，邀请我先用自己的话聊直觉（聊透核心动机与实现机制后，我直接跟你说「学会了，提炼总结」你就帮我写笔记、生卡、通关并同步 Heptabase；假设与边界作为可选 follow-up）；"
-        "如果我卡住再引导我自己拆题。默认只追问，不要直接剧透答案。"
-     + notes_hint)
+        f"我们来聊课题「{quest.title}」(`{quest.id}`)：{quest.question}。"
+        f"请先读一下 `{notes_path}` 了解背景，用简明的语言结合一个具体场景或例子带我切入话题，我们自由讨论。"
+    )
 
 
 def _ps_quote(text: str) -> str:
