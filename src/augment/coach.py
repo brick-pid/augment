@@ -459,6 +459,40 @@ def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
              val)))))
    "dark"))
 
+(defun augment--enable-markdown ()
+  "Render Markdown nicely in notes.md via markdown-mode/gfm-mode, or built-in font-lock fallback."
+  (when (and buffer-file-name
+             (string-match-p "\\\\.md\\\\'" buffer-file-name))
+    (cond
+     ((or (fboundp 'gfm-mode) (require 'markdown-mode nil t))
+      (setq markdown-fontify-code-blocks-natively t
+            markdown-hide-urls t
+            markdown-hide-markup t
+            markdown-header-scaling nil)
+      (unless (derived-mode-p 'markdown-mode)
+        (if (fboundp 'gfm-mode) (gfm-mode) (markdown-mode)))
+      (when (fboundp 'markdown-toggle-url-hiding)
+        (markdown-toggle-url-hiding 1))
+      (when (fboundp 'markdown-toggle-markup-hiding)
+        (markdown-toggle-markup-hiding 1))
+      (font-lock-ensure))
+     (t
+      (when (eq major-mode 'fundamental-mode)
+        (text-mode))
+      (font-lock-add-keywords
+       nil
+       '(("^# .*" 0 'outline-1 t)
+         ("^## .*" 0 'outline-2 t)
+         ("^###+ .*" 0 'outline-3 t)
+         ("^>.*" 0 'font-lock-doc-face t)
+         ("<!--.*?-->" 0 'font-lock-comment-face t)
+         ("`[^`\\n]+`" 0 'font-lock-constant-face t)
+         ("\\\\*\\\\*[^*\\n]+\\\\*\\\\*" 0 'bold prepend)
+         ("^\\\\s-*\\\\([-*+]\\\\|[0-9]+\\\\.\\\\)\\\\s-+" 1 'font-lock-builtin-face t)
+         ("\\\\[\\\\([^]\\n]+\\\\)\\\\](\\\\([^)\\n]+\\\\))" (1 'link t) (2 'shadow t))))
+      (font-lock-mode 1)
+      (font-lock-ensure)))))
+
 (defun augment--apply-theme (&optional force)
   "Sync terminal Emacs theme with Herdr's current light/dark appearance."
   (interactive)
@@ -481,12 +515,15 @@ def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
           (ignore-errors (redraw-frame (selected-frame))))))))
 
 (defun augment--setup-pane ()
-  "Configure Augment notes pane: live reload, non-blocking quit, and theme sync."
+  "Configure Augment notes pane: live reload, Markdown rendering, non-blocking quit, and theme sync."
   (setq confirm-kill-emacs nil
         auto-revert-interval 1
         auto-revert-verbose nil)
   (global-auto-revert-mode 1)
   (augment--apply-theme t)
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf
+      (augment--enable-markdown)))
   (ignore-errors (delete-windows-on "*Warnings*"))
   (when (and (fboundp 'file-notify-add-watch)
              (not augment--settings-watch))
@@ -507,6 +544,7 @@ def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
       auto-revert-interval 1
       auto-revert-verbose nil)
 (global-auto-revert-mode 1)
+(add-hook 'find-file-hook #'augment--enable-markdown)
 (ignore-errors
   (define-key special-event-map [sigusr1]
     (lambda () (interactive) (augment--apply-theme t))))

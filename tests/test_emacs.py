@@ -107,6 +107,7 @@ def test_emacs_theme_follows_herdr_appearance(tmp_path: Path, monkeypatch: pytes
     assert "unspecified-bg" in elisp
     assert "file-notify-add-watch" in elisp
     assert "[sigusr1]" in elisp and "sigusr2" not in elisp
+    assert "augment--enable-markdown" in elisp and "gfm-mode" in elisp
     assert str((tmp_path / "settings.json").resolve().as_posix()) in elisp
 
     helper_file = ensure_emacs_helper_file(tmp_path / "data", herdr_home=tmp_path)
