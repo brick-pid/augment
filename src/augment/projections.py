@@ -122,3 +122,8 @@ def sync_after_commit(
     """Materialize derived snapshots (ui_state.json + learning_profile.md) once per UnitOfWork commit."""
     _ = touched_quest_ids  # Quest notes.md/lab/ are created lazily on add/study/split/finish.
     return export_ui_state(db, now=now)
+
+
+def open_db(home: Path | None = None) -> AugmentDB:
+    """Open AugmentDB with the projection commit hook explicitly registered."""
+    return AugmentDB(home=home, on_commit=sync_after_commit)

@@ -139,6 +139,9 @@ def _make_fake_herdr_runner(state: dict):
             return CommandOutput(0, "", "")
         if argv[:2] == ["hc", "send"]:
             state.setdefault("hc_sent", []).append((argv[2], argv[3]))
+            hook = state.get("on_hc_send")
+            if callable(hook):
+                hook(argv[2], argv[3])
             return CommandOutput(0, "", "")
         if argv[:2] == ["hc", "read"]:
             return CommandOutput(0, state.get("hc_read_tail", "E45: 'readonly' option is set"), "")
@@ -183,9 +186,13 @@ def _make_fake_herdr_runner(state: dict):
             )
             return CommandOutput(0, json.dumps({"pane": pane_id, "terminal": term_id}), "")
         if len(argv) >= 3 and argv[1:3] == ["conversations", "list"]:
+            from datetime import datetime
+
+            now_str = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
             lines = ["ID                                    SIZE      MODIFIED          STATUS  TITLE"]
             for conv in state.get("agy_conversations", []):
-                lines.append(f"{conv['id']}  512.0 KB  2026-12-30 13:00  {conv['status']:<6}  {conv['title']}")
+                mod = conv.get("modified", now_str)
+                lines.append(f"{conv['id']}  512.0 KB  {mod}  {conv['status']:<6}  {conv['title']}")
             return CommandOutput(0, "\n".join(lines) + "\n", "")
         if argv[:3] == ["herdr-app", "do", "pane.close"]:
             close_pane = argv[4]
@@ -334,9 +341,9 @@ def test_parse_agy_conversations_and_quest_session_binding_resume(tmp_path: Path
         "d84b08ec-9df5-4ed5-b9fb-54202ac60b43  512.0 KB  2026-12-30 13:01  active  Steer v2\n"
     )
     parsed = parse_agy_conversations(sample)
-    assert [(c.id, c.status) for c in parsed] == [
-        ("ea6e902c-8f9c-4c63-8897-b41879a00c6d", "idle"),
-        ("d84b08ec-9df5-4ed5-b9fb-54202ac60b43", "active"),
+    assert [(c.id, c.modified_at, c.status) for c in parsed] == [
+        ("ea6e902c-8f9c-4c63-8897-b41879a00c6d", "2026-12-30 12:49", "idle"),
+        ("d84b08ec-9df5-4ed5-b9fb-54202ac60b43", "2026-12-30 13:01", "active"),
     ]
 
     herdr_home = tmp_path / "herdr-app"
@@ -345,6 +352,8 @@ def test_parse_agy_conversations_and_quest_session_binding_resume(tmp_path: Path
     u_pre = "00000000-0000-4000-8000-000000000001"
     u_q1 = "11111111-1111-4000-8000-111111111111"
     u_q2 = "22222222-2222-4000-8000-222222222222"
+    u_q3_a = "33333333-3333-4000-8000-333333333331"
+    u_q3_b = "33333333-3333-4000-8000-333333333332"
 
     state: dict = {
         "layout": "augment",
@@ -352,70 +361,90 @@ def test_parse_agy_conversations_and_quest_session_binding_resume(tmp_path: Path
         "hc_terminals": [],
         "next_tab": 1,
         "next_term": 1,
-        "agy_conversations": [{"id": u_pre, "status": "idle", "title": "Old unrelated"}],
+        "agy_conversations": [{"id": u_pre, "status": "idle", "title": "Old unrelated", "modified": "2025-01-01 00:00"}],
     }
     fake_runner = _make_fake_herdr_runner(state)
 
     with AugmentDB(home=tmp_path / "data") as db:
         q1 = workflow.add_quest(db, question="First topic?", title="Topic One")
         q2 = workflow.add_quest(db, question="Second topic?", title="Topic Two")
+        q3 = workflow.add_quest(db, question="Third topic?", title="Topic Three")
 
-        # 1. Launch q1 -> bare ["agy"] argv + hc send opening prompt; simulate unrelated + matching agy conversations
+        # Scenario 1 (Primary short-poll): agy creates session immediately after `hc send` with opening prefix -> bound at once!
+        def emit_q1(_addr: str, text: str) -> None:
+            state["agy_conversations"].append({"id": u_q1, "status": "active", "title": text[:36]})
+
+        state["on_hc_send"] = emit_q1
         r1 = open_study_in_herdr(db, q1, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
         assert r1.resumed_session_id is None
         assert state["opened_argvs"][-1] == ["agy"]
-        assert len(state["hc_sent"]) == 1
-        sent_addr, sent_prompt = state["hc_sent"][-1]
-        assert sent_addr == r1.coach_terminal and q1.title in sent_prompt
-
-        # Unrelated concurrent agy conversation MUST NOT bind!
-        u_bogus = "99999999-9999-4000-8000-999999999999"
-        state["agy_conversations"].append({"id": u_bogus, "status": "active", "title": "Unrelated antigravity chat"})
-        # Switch to q2 before q1's matching title exists -> q1 stays unbound (refuses bogus chat)
-        r_mid = open_study_in_herdr(db, q2, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
-        assert db.get_quest_session(q1.id, "agy") is None
-        assert state["opened_argvs"][-1] == ["agy"]
-
-        # Simulate q2's conversation title matching its opening prompt prefix
-        q2_opening = state["hc_sent"][-1][1]
-        state["agy_conversations"].append({"id": u_q2, "status": "active", "title": q2_opening[:32]})
-
-        # 2. Switch back to q1 -> binds u_q2 to q2 cleanly!
-        r2 = open_study_in_herdr(db, q1, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
-        assert db.get_quest_session(q2.id, "agy") == u_q2
-        assert r2.resumed_session_id is None
-        q1_opening = state["hc_sent"][-1][1]
-        state["agy_conversations"][-1]["status"] = "idle"
-        state["agy_conversations"].append({"id": u_q1, "status": "active", "title": q1_opening[:32]})
-
-        # 3. Revisit q2 -> binds u_q1 to q1 AND resumes q2 via direct argv ["agy", "--resume", u_q2] (no hc send!)
-        sent_before_resume = len(state["hc_sent"])
-        r3 = open_study_in_herdr(db, q2, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
         assert db.get_quest_session(q1.id, "agy") == u_q1
-        assert r3.resumed_session_id == u_q2
-        assert state["opened_argvs"][-1] == ["agy", "--resume", u_q2]
+
+        # Scenario 1b: agy immediately summarizes title and broadcasts it via `hc get` status.title -> still binds even with concurrent chat!
+        q4 = workflow.add_quest(db, question="Fourth topic?", title="Topic Four")
+        u_q4 = "44444444-4444-4000-8000-444444444444"
+        u_other = "55555555-5555-4000-8000-555555555555"
+
+        def emit_q4_summarized(addr: str, _text: str) -> None:
+            for t in state["hc_terminals"]:
+                if t["address"] == addr:
+                    t["status"] = {"app": "antigravity", "state": "working", "title": "初始化 topic-four 课题讨论"}
+            state["agy_conversations"].append({"id": u_other, "status": "active", "title": "Unrelated other chat"})
+            state["agy_conversations"].append({"id": u_q4, "status": "active", "title": "初始化 topic-four 课题讨论"})
+
+        state["on_hc_send"] = emit_q4_summarized
+        r_live = open_study_in_herdr(db, q4, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
+        assert r_live.resumed_session_id is None
+        assert db.get_quest_session(q4.id, "agy") == u_q4
+        # Mark q4's Coach idle before switching to q2
+        for t in state["hc_terminals"]:
+            if t["address"] == r_live.coach_terminal:
+                t["status"]["state"] = "idle"
+
+        # Scenario 2 (Fallback on switch): short-poll misses, agy later rewrites title, but EXACTLY 1 new post-launch session exists -> binds!
+        state["on_hc_send"] = None
+        r2 = open_study_in_herdr(db, q2, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
+        assert db.get_quest_session(q2.id, "agy") is None
+        state["agy_conversations"][-1]["status"] = "idle"
+        state["agy_conversations"].append({"id": u_q2, "status": "active", "title": "Discuss Topic Two summary"})
+
+        # Switch to q3 -> captures & binds u_q2 via single-new-session fallback!
+        r3 = open_study_in_herdr(db, q3, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
+        assert db.get_quest_session(q2.id, "agy") == u_q2
+
+        # Scenario 3 (Ambiguous fallback): title rewritten AND 2 new sessions appeared -> refuses to bind!
+        state["agy_conversations"].append({"id": u_q3_a, "status": "idle", "title": "Discuss Topic Three"})
+        state["agy_conversations"].append({"id": u_q3_b, "status": "active", "title": "Unrelated concurrent chat"})
+
+        # Revisit q1 -> q3 remains UNBOUND (2 ambiguous sessions), while q1 resumes u_q1 via direct argv!
+        sent_before_resume = len(state["hc_sent"])
+        r4 = open_study_in_herdr(db, q1, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
+        assert db.get_quest_session(q3.id, "agy") is None
+        assert r4.resumed_session_id == u_q1
+        assert state["opened_argvs"][-1] == ["agy", "--resume", u_q1]
         assert len(state["hc_sent"]) == sent_before_resume
 
         # UI state reflects bound sessions
         from augment.projections import build_ui_state
 
         ui = build_ui_state(db)
-        q1_node = next(n for n in ui.quests if n.id == q1.id)
-        assert q1_node.has_coach_session is True
+        assert next(n for n in ui.quests if n.id == q1.id).has_coach_session is True
+        assert next(n for n in ui.quests if n.id == q2.id).has_coach_session is True
+        assert next(n for n in ui.quests if n.id == q3.id).has_coach_session is False
 
-        # 4. Explicit `new_session=True` clears binding and launches fresh ["agy"] + hc send
-        r4 = open_study_in_herdr(db, q1, agent="agy", new_session=True, runner=fake_runner, sleep_fn=lambda _: None)
-        assert r4.resumed_session_id is None
+        # Explicit `new_session=True` clears binding and launches fresh ["agy"] + hc send
+        r5 = open_study_in_herdr(db, q1, agent="agy", new_session=True, runner=fake_runner, sleep_fn=lambda _: None)
+        assert r5.resumed_session_id is None
         assert state["opened_argvs"][-1] == ["agy"]
         assert len(state["hc_sent"]) == sent_before_resume + 1
 
-        # 5. Claude pre-generates UUID via --session-id directly (no agy conversation diffing)
-        r5 = open_study_in_herdr(db, q1, agent="claude", runner=fake_runner, sleep_fn=lambda _: None)
-        assert r5.resumed_session_id is None
+        # Claude pre-generates UUID via --session-id directly (no agy conversation diffing)
+        r6 = open_study_in_herdr(db, q1, agent="claude", runner=fake_runner, sleep_fn=lambda _: None)
+        assert r6.resumed_session_id is None
         claude_argv = state["opened_argvs"][-1]
         assert claude_argv[:2] == ["claude", "--session-id"]
         claude_sid = claude_argv[2]
         assert db.get_quest_session(q1.id, "claude") == claude_sid
-        r6 = open_study_in_herdr(db, q1, agent="claude", runner=fake_runner, sleep_fn=lambda _: None)
-        assert r6.resumed_session_id == claude_sid
+        r7 = open_study_in_herdr(db, q1, agent="claude", runner=fake_runner, sleep_fn=lambda _: None)
+        assert r7.resumed_session_id == claude_sid
         assert state["opened_argvs"][-1] == ["claude", "--resume", claude_sid]

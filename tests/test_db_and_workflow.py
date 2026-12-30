@@ -13,7 +13,7 @@ from augment.coach import build_opening_prompt, render_coach_instructions
 from augment.db import AugmentDB
 from augment.models import CardType, QuestKind, QuestStatus, compute_effective_status, validate_transition
 from augment.paths import ui_state_path
-from augment.projections import build_ui_state
+from augment.projections import build_ui_state, open_db
 from augment.workspace import ensure_quest_workspace, ensure_seeded
 
 
@@ -37,7 +37,7 @@ def test_seed_strictness_and_all_todo_with_refs(tmp_path: Path) -> None:
             ensure_seeded(db, seed_path=bad_seed)
 
     # Valid built-in seed loads 21 quests: 4 container nodes (goal + 3 domains) are `split`, 17 leaf quests are `todo`
-    with AugmentDB(home=tmp_path / "ok") as db:
+    with open_db(home=tmp_path / "ok") as db:
         count = ensure_seeded(db)
         assert count == 21
         assert ensure_seeded(db) == 0
@@ -279,7 +279,7 @@ def test_learning_profile_auto_sync_for_personal_agents(tmp_path: Path) -> None:
     from augment.paths import bridge_skill_path, learning_profile_path
 
     t0 = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
-    with AugmentDB(home=tmp_path) as db:
+    with open_db(home=tmp_path) as db:
         ensure_seeded(db)
         # Finish one quest and link Heptabase, activate another, and create a rework card
         workflow.prepare_study(db, "self-alias-resolution", now=t0)
@@ -366,3 +366,19 @@ def test_unit_of_work_rolls_back_on_error_and_syncs_once_on_commit(tmp_path: Pat
             uow.touch("ok-1")
         assert db.get_quest("ok-1") is not None
         assert commits == [{"ok-1"}]
+
+
+def test_db_has_zero_upward_imports() -> None:
+    import ast
+
+    src = Path(__file__).resolve().parents[1] / "src" / "augment" / "db.py"
+    tree = ast.parse(src.read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module)
+    forbidden = {"augment.coach", "augment.profile", "augment.projections", "augment.workspace", "augment.herdr", "augment.ai"}
+    assert imported.isdisjoint(forbidden), f"db.py must not import upper layers: {imported & forbidden}"

@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from augment.db import AugmentDB, _live_study_seconds
 from augment.models import CardType, Quest, QuestKind, QuestRef, QuestStatus, parse_iso_utc, utc_now
 from augment.paths import quest_dir
-from augment.projections import build_ui_state, export_ui_state
+from augment.projections import build_ui_state, export_ui_state, open_db
 from augment.workspace import STATUS_ZH, ensure_seeded
 
 app = typer.Typer(
@@ -43,7 +43,7 @@ STATUS_STYLE: dict[QuestStatus, tuple[str, str]] = {
 
 
 def _open_db() -> AugmentDB:
-    db = AugmentDB()
+    db = open_db()
     ensure_seeded(db)
     return db
 

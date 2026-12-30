@@ -37,10 +37,12 @@ class AgyConversation:
     id: str
     status: str
     title: str
+    modified_at: str = ""
 
 
 _AGY_CONV_LINE_RE = re.compile(
-    r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+.*?\s+(active|idle)\s+(.*)$",
+    r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+"
+    r".*?(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(active|idle)\s+(.*)$",
     re.IGNORECASE,
 )
 
@@ -51,7 +53,14 @@ def parse_agy_conversations(stdout: str) -> list[AgyConversation]:
     for line in stdout.splitlines():
         m = _AGY_CONV_LINE_RE.match(line.strip())
         if m:
-            items.append(AgyConversation(id=m.group(1), status=m.group(2).lower(), title=m.group(3).strip()))
+            items.append(
+                AgyConversation(
+                    id=m.group(1),
+                    modified_at=m.group(2).strip(),
+                    status=m.group(3).lower(),
+                    title=m.group(4).strip(),
+                )
+            )
     return items
 
 

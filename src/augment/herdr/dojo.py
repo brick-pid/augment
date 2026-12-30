@@ -8,6 +8,7 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable
 
 from augment.coach import (
@@ -18,7 +19,7 @@ from augment.coach import (
     normalize_agent_name,
 )
 from augment.db import AugmentDB
-from augment.herdr.client import HerdrClient, HerdrError, RunnerFn, default_runner
+from augment.herdr.client import AgyConversation, HerdrClient, HerdrError, RunnerFn, default_runner
 from augment.herdr.install import (
     AUGMENT_DOJO_TAB_NAME,
     AUGMENT_LAYOUT_NAME,
@@ -117,11 +118,91 @@ def _agy_title_matches_opening(title: str, opening: str) -> bool:
     return clean_opening.startswith(clean_title) or clean_title.startswith(clean_opening[:prefix_len])
 
 
+def _parse_agy_modified_at(raw: str) -> datetime | None:
+    clean = (raw or "").strip()
+    if not clean:
+        return None
+    try:
+        local_tz = datetime.now().astimezone().tzinfo
+        return datetime.strptime(clean, "%Y-%m-%d %H:%M").replace(tzinfo=local_tz)
+    except ValueError:
+        return None
+
+
+def _is_modified_after_launch(conv: AgyConversation, started_at_iso: str) -> bool:
+    """Check whether agy's minute-precision local timestamp is at or after the launch minute."""
+    if not started_at_iso:
+        return False
+    mod_dt = _parse_agy_modified_at(conv.modified_at)
+    if mod_dt is None:
+        return False
+    try:
+        started = datetime.fromisoformat(started_at_iso)
+        started = started.replace(tzinfo=mod_dt.tzinfo) if started.tzinfo is None else started.astimezone(mod_dt.tzinfo)
+    except ValueError:
+        return False
+    return mod_dt >= started.replace(second=0, microsecond=0)
+
+
 def _clear_pending_coach_meta(db: AugmentDB) -> None:
     db.set_meta("herdr_coach_pending_quest", None)
     db.set_meta("herdr_coach_pending_agent", None)
     db.set_meta("herdr_coach_pre_ids", None)
     db.set_meta("herdr_coach_pending_opening", None)
+    db.set_meta("herdr_coach_pending_started_at", None)
+
+
+def _agy_titles_equal(title_a: str, title_b: str) -> bool:
+    """Compare two agy titles (tolerating whitespace normalization and trailing ellipsis truncation)."""
+    a = " ".join(title_a.split()).strip().lower().rstrip(".… ")
+    b = " ".join(title_b.split()).strip().lower().rstrip(".… ")
+    if not a or not b:
+        return False
+    return a == b or a.startswith(b) or b.startswith(a)
+
+
+def _live_terminal_title(client: HerdrClient, terminal_addr: str | None) -> str:
+    if not terminal_addr:
+        return ""
+    info = client.hc_get(terminal_addr)
+    if not isinstance(info, dict):
+        return ""
+    status = info.get("status")
+    if isinstance(status, dict) and isinstance(status.get("title"), str):
+        return status["title"].strip()
+    return ""
+
+
+def _agy_conv_matches(conv: AgyConversation, *, opening: str, live_title: str) -> bool:
+    if live_title and _agy_titles_equal(conv.title, live_title):
+        return True
+    return _agy_title_matches_opening(conv.title, opening)
+
+
+def _poll_bind_agy_session(
+    client: HerdrClient,
+    coach_terminal: str,
+    pre_ids: set[str],
+    opening: str,
+    *,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    max_attempts: int = 20,
+    interval: float = 0.5,
+) -> str | None:
+    """Short-poll `agy conversations list` right after `hc send` matching opening prefix or live `hc get` title."""
+    for attempt in range(max_attempts):
+        if attempt > 0:
+            sleep_fn(interval)
+        live_title = _live_terminal_title(client, coach_terminal)
+        convs = client.list_agy_conversations()
+        matched = [
+            c for c in convs
+            if c.id not in pre_ids and _agy_conv_matches(c, opening=opening, live_title=live_title)
+        ]
+        if matched:
+            active_new = [c for c in matched if c.status == "active"]
+            return (active_new[-1] if active_new else matched[-1]).id
+    return None
 
 
 def capture_pending_coach_session(
@@ -131,10 +212,11 @@ def capture_pending_coach_session(
     runner: RunnerFn = default_runner,
     platform: str | None = None,
 ) -> str | None:
-    """Detect and bind a newly created `agy` conversation UUID only when its title matches the opening prompt."""
+    """Fallback bind on quest switch: match live hc title / opening prefix, or bind if 1 post-launch session appeared."""
     pending_quest = db.get_meta("herdr_coach_pending_quest")
     pending_agent = db.get_meta("herdr_coach_pending_agent")
     pending_opening = db.get_meta("herdr_coach_pending_opening") or ""
+    pending_started_at = db.get_meta("herdr_coach_pending_started_at") or ""
     target_quest = quest_id or pending_quest
     if not target_quest or (pending_quest and target_quest != pending_quest):
         return None
@@ -150,16 +232,21 @@ def capture_pending_coach_session(
         pre_ids = set()
 
     client = HerdrClient(runner, platform=platform)
+    live_title = _live_terminal_title(client, db.get_meta("herdr_coach_terminal"))
     convs = client.list_agy_conversations()
-    new_convs = [
-        c for c in convs
-        if c.id not in pre_ids and _agy_title_matches_opening(c.title, pending_opening)
-    ]
+    new_convs = [c for c in convs if c.id not in pre_ids]
     if not new_convs:
         return None
 
-    active_new = [c for c in new_convs if c.status == "active"]
-    picked = active_new[-1] if active_new else new_convs[-1]
+    matched = [c for c in new_convs if _agy_conv_matches(c, opening=pending_opening, live_title=live_title)]
+    if matched:
+        active_new = [c for c in matched if c.status == "active"]
+        picked = active_new[-1] if active_new else matched[-1]
+    elif len(new_convs) == 1 and _is_modified_after_launch(new_convs[0], pending_started_at):
+        picked = new_convs[0]
+    else:
+        return None
+
     db.set_quest_session(target_quest, "agy", picked.id)
     _clear_pending_coach_meta(db)
     return picked.id
@@ -565,6 +652,8 @@ def open_study_in_herdr(
     if notes_pane:
         client.do_flags("pane.focus", "--pane", notes_pane)
 
+    coach_started_at = datetime.now().astimezone().isoformat()
+    immediate_agy_sid: str | None = None
     coach_created = client.do(
         "terminal.open",
         {
@@ -582,7 +671,15 @@ def open_study_in_herdr(
         client.hc_label(coach_terminal, "augment.role=coach", f"augment.quest={quest.id}")
         if opening_prompt:
             client.hc_wait(coach_terminal, timeout=15)
-            client.hc_send(coach_terminal, opening_prompt)
+            send_res = client.hc_send(coach_terminal, opening_prompt)
+            if send_res.returncode == 0 and coach_name == "agy" and agy_pre_ids is not None:
+                immediate_agy_sid = _poll_bind_agy_session(
+                    client,
+                    coach_terminal,
+                    set(agy_pre_ids),
+                    opening_prompt,
+                    sleep_fn=sleep_fn,
+                )
 
     lab_pane: str | None = None
     lab_terminal: str | None = None
@@ -607,11 +704,15 @@ def open_study_in_herdr(
 
     with db.unit_of_work():
         if coach_name == "agy":
-            if agy_pre_ids is not None:
+            if immediate_agy_sid:
+                db.set_quest_session(quest.id, "agy", immediate_agy_sid)
+                _clear_pending_coach_meta(db)
+            elif agy_pre_ids is not None:
                 db.set_meta("herdr_coach_pending_quest", quest.id)
                 db.set_meta("herdr_coach_pending_agent", "agy")
                 db.set_meta("herdr_coach_pre_ids", json.dumps(agy_pre_ids))
                 db.set_meta("herdr_coach_pending_opening", opening_prompt or "")
+                db.set_meta("herdr_coach_pending_started_at", coach_started_at)
             else:
                 _clear_pending_coach_meta(db)
         elif new_session_id:

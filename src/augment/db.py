@@ -381,13 +381,8 @@ class AugmentDB:
                 commit_now = uow.now
                 self.conn.commit()
                 self._uow = None
-                if sync:
-                    hook = self._on_commit
-                    if hook is None:
-                        from augment.projections import sync_after_commit
-
-                        hook = sync_after_commit
-                    hook(self, touched, commit_now)
+                if sync and self._on_commit is not None:
+                    self._on_commit(self, touched, commit_now)
 
     # ------------------------------------------------------------------
     # Meta helpers
