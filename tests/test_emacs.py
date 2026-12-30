@@ -109,6 +109,8 @@ def test_emacs_theme_follows_herdr_appearance(tmp_path: Path, monkeypatch: pytes
     assert "[sigusr1]" in elisp and "sigusr2" not in elisp
     assert "augment--enable-markdown" in elisp and "gfm-mode" in elisp
     assert "augment--on-after-revert" in elisp and "after-revert-hook" in elisp
+    assert "auto-save-visited-mode" in elisp and "auto-save-visited-interval 1" in elisp
+    assert "augment--on-focus-change" in elisp
     assert str((tmp_path / "settings.json").resolve().as_posix()) in elisp
 
     helper_file = ensure_emacs_helper_file(tmp_path / "data", herdr_home=tmp_path)

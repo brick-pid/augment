@@ -67,7 +67,7 @@ uv run pytest -v
 - **黑白双主题一键切换**：内置 `augment-light`（护眼暖白纸底 `#fafaf7` + 墨黑字）与 `augment-dark`（深邃黑曜石底 `#121316` + 柔白字）两套 Herdr 主题，同步调校了终端 16 色 ANSI 调色板与中栏 Emacs 配色。点击左栏顶部 **`☀` / `☾`** 图标（或运行 `augment _api theme light|dark|toggle`）即可实时切换，已打开的 Emacs 笔记窗格无需重启即可原位换色。
 - **中栏编辑器自由切换与安全保存**：
   - 支持 `augment study --editor emacs`（记住偏好，传 `auto` 恢复默认自动探测 `micro → nvim → vim → nano → vi`），也支持 `AUGMENT_EDITOR` / `$EDITOR` / `$VISUAL`。
-  - **Emacs 一等支持**：终端 `-nw` 模式自动加载 `emacs-augment.el`，启用 `gfm-mode` Markdown 渲染（未装 `markdown-mode` 时自动回退内置零依赖高亮）、1 秒 `global-auto-revert-mode` 热重载、随 Herdr 实时同步 `modus-operandi`/`modus-vivendi` + 透明底色；切题时自动 `C-g C-g → C-x C-s → C-x C-c` 保存退出。
+  - **Emacs 一等支持**：终端 `-nw` 模式自动加载 `emacs-augment.el`，启用 `gfm-mode` Markdown 渲染（未装 `markdown-mode` 时自动回退内置零依赖高亮）、**停笔 1 秒及失焦自动保存**（`auto-save-visited-mode`）、1 秒 `global-auto-revert-mode` 热重载（收到 Coach 总结时自动滚屏定位到 `## 提炼总结`）、随 Herdr 实时同步 `modus-operandi`/`modus-vivendi` + 透明底色；切题时自动 `C-g C-g → C-x C-s → C-x C-c` 安全保存退出。
   - **micro / Vim / Neovim 一等支持**：`micro` 启用 `-softwrap true -reload auto` 与 `Ctrl-S → Ctrl-Q` 自动保存；`vim`/`nvim` 启用 `autoread` + `checktime` 与 `Esc Esc → ZZ` 自动保存。遇到未识别编辑器会弹窗确认，保存失败立即中止切题防丢稿。
 - **单工作区 & 稳定 50/50 分屏**：全局只维护一个 `Study` Tab（切题不关 Tab）与最多一个存活的 Coach 进程；切题时先清理旧窗格再居中二分，保证每次打开都是整洁的 **50% 笔记 | 50% 对话**，中栏标题自动带树序号（如 `1.1 课题标题`）。
 

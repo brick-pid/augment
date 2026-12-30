@@ -480,11 +480,40 @@ def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
           (ignore-errors (set-face-background 'fringe "unspecified-bg"))
           (ignore-errors (redraw-frame (selected-frame))))))))
 
+(defun augment--save-notes-silently ()
+  "Silently save modified Markdown notes buffers in the Augment pane."
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf
+      (when (and buffer-file-name
+                 (buffer-modified-p)
+                 (not buffer-read-only)
+                 (string-match-p "\\\\.md\\\\'" buffer-file-name))
+        (let ((inhibit-message t)
+              (save-silently t))
+          (ignore-errors (basic-save-buffer)))))))
+
+(defun augment--on-focus-change ()
+  "Auto-save notes.md whenever focus leaves Emacs (e.g. clicking into Coach)."
+  (when (and (fboundp 'frame-focus-state)
+             (not (frame-focus-state)))
+    (augment--save-notes-silently)))
+
 (defun augment--setup-pane ()
-  "Configure Augment notes pane: live reload, Markdown rendering, non-blocking quit, and theme sync."
+  "Configure Augment notes pane: auto-save, live reload, Markdown rendering, non-blocking quit, and theme sync."
   (setq confirm-kill-emacs nil
         auto-revert-interval 1
-        auto-revert-verbose nil)
+        auto-revert-verbose nil
+        auto-save-visited-interval 1
+        save-silently t)
+  (setq auto-save-visited-predicate
+        (lambda ()
+          (and buffer-file-name
+               (not buffer-read-only)
+               (string-match-p "\\\\.md\\\\'" buffer-file-name))))
+  (when (fboundp 'auto-save-visited-mode)
+    (auto-save-visited-mode 1))
+  (when (boundp 'after-focus-change-function)
+    (add-function :after after-focus-change-function #'augment--on-focus-change))
   (global-auto-revert-mode 1)
   (augment--apply-theme t)
   (dolist (buf (buffer-list))
@@ -508,7 +537,11 @@ def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
 
 (setq confirm-kill-emacs nil
       auto-revert-interval 1
-      auto-revert-verbose nil)
+      auto-revert-verbose nil
+      auto-save-visited-interval 1
+      save-silently t)
+(when (fboundp 'auto-save-visited-mode)
+  (auto-save-visited-mode 1))
 (global-auto-revert-mode 1)
 (add-hook 'find-file-hook #'augment--enable-markdown)
 (ignore-errors
