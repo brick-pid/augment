@@ -108,6 +108,7 @@ def test_emacs_theme_follows_herdr_appearance(tmp_path: Path, monkeypatch: pytes
     assert "file-notify-add-watch" in elisp
     assert "[sigusr1]" in elisp and "sigusr2" not in elisp
     assert "augment--enable-markdown" in elisp and "gfm-mode" in elisp
+    assert "augment--on-after-revert" in elisp and "after-revert-hook" in elisp
     assert str((tmp_path / "settings.json").resolve().as_posix()) in elisp
 
     helper_file = ensure_emacs_helper_file(tmp_path / "data", herdr_home=tmp_path)
@@ -197,6 +198,42 @@ def test_emacs_saves_and_quits_cleanly() -> None:
     term = FakeEmacsTerminal(editor="emacs-arm64-11")
     assert _save_notes_before_switch(["t1"], runner=term, sleep_fn=lambda _: None) == ["t1"]
     assert term.keys == [["ctrl+g", "ctrl+g"], ["ctrl+x", "ctrl+s"], ["ctrl+x", "ctrl+c"]]
+
+
+def test_flush_notes_in_herdr_saves_emacs_in_place_without_quitting() -> None:
+    from augment.herdr import flush_notes_in_herdr
+
+    sent_keys: list[list[str]] = []
+
+    def fake_runner(argv: list[str]) -> CommandOutput:
+        if argv[:2] == ["hc", "ls"]:
+            return CommandOutput(0, json.dumps({"terminals": [{"address": "t1", "state": "live"}]}), "")
+        if argv[:2] == ["hc", "get"]:
+            return CommandOutput(
+                0,
+                json.dumps(
+                    {
+                        "address": "t1",
+                        "state": "live",
+                        "foreground": {"name": "Emacs-arm64-11"},
+                        "labels": {"augment.role": "notes", "augment.quest": "q1", "augment.editor": "emacs"},
+                    }
+                ),
+                "",
+            )
+        if argv[:2] == ["hc", "keys"]:
+            sent_keys.append(argv[3:])
+            return CommandOutput(0, "", "")
+        raise AssertionError(argv)
+
+    # Matching quest flushes with C-g C-g + C-x C-s (no C-x C-c!)
+    assert flush_notes_in_herdr("q1", runner=fake_runner, sleep_fn=lambda _: None) == ["t1"]
+    assert sent_keys == [["ctrl+g", "ctrl+g"], ["ctrl+x", "ctrl+s"]]
+
+    # Non-matching quest is untouched
+    sent_keys.clear()
+    assert flush_notes_in_herdr("other-quest", runner=fake_runner, sleep_fn=lambda _: None) == []
+    assert sent_keys == []
 
 
 def test_emacs_failed_save_aborts_before_quit() -> None:

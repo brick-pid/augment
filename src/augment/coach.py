@@ -382,6 +382,33 @@ def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
 (defvar augment--herdr-settings-file {settings_lit})
 (defvar augment--last-appearance nil)
 (defvar augment--settings-watch nil)
+(defvar-local augment--last-summary-hash nil)
+
+(defun augment--extract-summary-hash ()
+  "Return a hash of the Augment summary block in the current buffer, or nil."
+  (save-excursion
+    (goto-char (point-min))
+    (when (search-forward "<!-- augment:summary:start -->" nil t)
+      (let ((start (match-beginning 0)))
+        (when (search-forward "<!-- augment:summary:end -->" nil t)
+          (secure-hash 'md5 (buffer-substring-no-properties start (point))))))))
+
+(defun augment--on-after-revert ()
+  "When notes.md reloads with a new or updated Coach summary, scroll it into view."
+  (when (and buffer-file-name
+             (string-match-p "\\\\.md\\\\'" buffer-file-name))
+    (let ((new-hash (augment--extract-summary-hash)))
+      (when (and new-hash (not (equal new-hash augment--last-summary-hash)))
+        (setq augment--last-summary-hash new-hash)
+        (goto-char (point-min))
+        (when (search-forward "<!-- augment:summary:start -->" nil t)
+          (forward-line 1)
+          (let ((win (get-buffer-window (current-buffer) t)))
+            (when win
+              (with-selected-window win
+                (goto-char (point))
+                (recenter 2))))
+          (message "已同步 Coach 提炼总结"))))))
 
 (defun augment--read-herdr-appearance ()
   "Read Herdr's appearance (\\"light\\" or \\"dark\\") from settings.json."
@@ -428,7 +455,9 @@ def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
          ("^\\\\s-*\\\\([-*+]\\\\|[0-9]+\\\\.\\\\)\\\\s-+" 1 'font-lock-builtin-face t)
          ("\\\\[\\\\([^]\\n]+\\\\)\\\\](\\\\([^)\\n]+\\\\))" (1 'link t) (2 'shadow t))))
       (font-lock-mode 1)
-      (font-lock-ensure)))))
+      (font-lock-ensure)))
+    (setq augment--last-summary-hash (augment--extract-summary-hash))
+    (add-hook 'after-revert-hook #'augment--on-after-revert nil t)))
 
 (defun augment--apply-theme (&optional force)
   "Sync terminal Emacs theme with Herdr's current light/dark appearance."

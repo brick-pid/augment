@@ -789,6 +789,44 @@ def _sweep_extra_coaches(keep_address: str | None, runner: RunnerFn) -> list[str
     return killed
 
 
+def flush_notes_in_herdr(
+    quest_id: str,
+    *,
+    runner: RunnerFn = default_runner,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> list[str]:
+    """Best-effort in-place save (without quitting) for a live Emacs/micro pane before `finish` writes notes.md.
+
+    Ensures any handwritten edits in Emacs/micro are flushed to disk first so:
+    1) `upsert_notes_summary` preserves them, and
+    2) the editor buffer becomes unmodified and immediately auto-reverts to show the new summary.
+    """
+    flushed: list[str] = []
+    if not shutil.which("hc") and runner is default_runner:
+        return flushed
+    for term in _list_hc_terminals_by_role("notes", runner, include_all=False):
+        if term.get("state") != "live":
+            continue
+        labels = term.get("labels") or {}
+        if labels.get("augment.quest") != quest_id:
+            continue
+        addr = str(term.get("address") or "")
+        editor = _detect_active_editor(term)
+        if not addr or not editor:
+            continue
+        if _is_emacs_editor(editor):
+            if runner(["hc", "keys", addr, "ctrl+g", "ctrl+g"]).returncode == 0:
+                sleep_fn(0.08)
+                if runner(["hc", "keys", addr, "ctrl+x", "ctrl+s"]).returncode == 0:
+                    sleep_fn(0.25)
+                    flushed.append(addr)
+        elif editor == "micro":
+            if runner(["hc", "keys", addr, "ctrl+s"]).returncode == 0:
+                sleep_fn(0.2)
+                flushed.append(addr)
+    return flushed
+
+
 def save_active_notes_in_herdr(
     db: AugmentDB,
     *,

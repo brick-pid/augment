@@ -6,6 +6,7 @@ User-visible commands strictly remain: augment, add, study, review.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -643,6 +644,11 @@ def coach_finish(
 
     with _open_db() as db:
         try:
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                from augment.herdr import flush_notes_in_herdr
+
+                target_quest = db.resolve_quest(quest_ref)
+                flush_notes_in_herdr(target_quest.id)
             payload = workflow.finish_quest(
                 db,
                 quest_ref,
