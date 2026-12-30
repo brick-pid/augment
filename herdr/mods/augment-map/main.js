@@ -19,7 +19,7 @@ export default class AugmentMap extends View {
   init(_props, cx) {
     Object.assign(this, {
       state: null, error: null, missingCli: false, loading: false,
-      switchingId: null, summarizingId: null, completingId: null,
+      switchingId: null, summarizingId: null,
       pendingAction: null, selectedId: null, lastExpandedActiveId: null,
       lastClickId: null, lastClickAt: 0, filter: "all",
       scroll: ScrollHandle.new(), handle: cx.focus_handle(),
@@ -56,7 +56,7 @@ export default class AugmentMap extends View {
 
   resolveDataDir() { return this.dataDir || defaultDataDir(home(), window()?.platform); }
   snapshotPath() { return joinPath(this.resolveDataDir(), "ui_state.json"); }
-  isBusy() { return Boolean(this.switchingId || this.summarizingId || this.completingId); }
+  isBusy() { return Boolean(this.switchingId || this.summarizingId); }
   currentRows() { return visibleQuests(this.state?.quests ?? [], this.filter, this.collapsed); }
 
   bootstrap(cx) {
@@ -227,7 +227,7 @@ export default class AugmentMap extends View {
         const res = await exec("augment", ["_api", "request-summary", quest.id]);
         const parsed = tryParseJson(res.stdout);
         if (res.code === 0 && parsed?.ok) {
-          notify({ title: "正在提炼总结", body: "Coach 将把总结写入 notes.md，微调后点「完成本节」即可。", level: "success" });
+          notify({ title: "正在提炼总结", body: "Coach 将写入 notes.md、生成复习卡片并完成本节。", level: "success" });
         } else {
           notify({ title: "提炼总结失败", body: parsed?.error || (res.stderr || res.stdout || "无法联系 Coach").trim(), level: "error" });
         }
@@ -235,38 +235,6 @@ export default class AugmentMap extends View {
         notify({ title: "提炼总结失败", body: String(err?.message ?? err), level: "error" });
       } finally {
         this.summarizingId = null;
-        cx.notify();
-      }
-    });
-  }
-
-  requestComplete(quest, force, cx) {
-    if (!quest || isGroupNode(quest) || this.isBusy()) return;
-    this.pendingAction = null;
-    this.completingId = quest.id;
-    cx.notify();
-
-    const args = ["_api", "complete", quest.id];
-    if (force) args.push("--force");
-    cx.spawn(async (cx) => {
-      try {
-        const res = await exec("augment", args);
-        const parsed = tryParseJson(res.stdout);
-        if (res.code === 0 && parsed?.ok) {
-          const nextTitle = parsed.next_quest_title ? `，下一题推荐：${parsed.next_quest_title}` : "";
-          notify({ title: "✓ 已完成本节", body: `${quest.title}${nextTitle}`, level: "success" });
-          if (parsed.next_quest_id) this.selectedId = parsed.next_quest_id;
-        } else if (parsed?.unsaved_editor && !force) {
-          this.pendingAction = { type: "complete", quest, reason: "unsaved_editor", editor: parsed.unsaved_editor };
-        } else {
-          notify({ title: "标记完成失败", body: parsed?.error || (res.stderr || res.stdout || "完成失败").trim(), level: "error" });
-        }
-      } catch (err) {
-        notify({ title: "标记完成失败", body: String(err?.message ?? err), level: "error" });
-      } finally {
-        this.completingId = null;
-        this.lastSnapshotRaw = null;
-        await this.readSnapshot(cx);
         cx.notify();
       }
     });
@@ -302,8 +270,7 @@ export default class AugmentMap extends View {
       if (key === "escape") { this.pendingAction = null; cx.stop_propagation(); cx.notify(); return; }
       if (key === "enter") {
         cx.stop_propagation();
-        if (this.pendingAction.type === "complete") this.requestComplete(this.pendingAction.quest, true, cx);
-        else this.requestStudy(this.pendingAction.quest, true, cx, Boolean(this.pendingAction.newSession));
+        this.requestStudy(this.pendingAction.quest, true, cx, Boolean(this.pendingAction.newSession));
         return;
       }
     }
@@ -394,9 +361,8 @@ export default class AugmentMap extends View {
 
   renderConfirmBanner(t) {
     const isUnsaved = this.pendingAction.reason === "unsaved_editor";
-    const isComplete = this.pendingAction.type === "complete";
     const heading = isUnsaved
-      ? `检测到 ${this.pendingAction.editor} 正在编辑 notes.md，请先保存后再${isComplete ? "完成" : "切换"}`
+      ? `检测到 ${this.pendingAction.editor} 正在编辑 notes.md，请先保存后再切换`
       : "Coach 正在回答，确认切换课题？";
     return div().flex_none().px(10).pb(8).child(
       v_flex().w_full().p(9).gap(6).rounded(8).border_1().border_color(t.blocked).bg(t.surface)
@@ -407,8 +373,8 @@ export default class AugmentMap extends View {
             .child(div().id("am-confirm-cancel").px(8).py(3).rounded(5).bg(t.raised).text_size(11).text_color(t.foreground).cursor_pointer().on_click((_e, cx) => { this.pendingAction = null; cx.notify(); }).child("取消"))
             .child(
               div().id("am-confirm-ok").px(8).py(3).rounded(5).bg(t.solid).text_size(11).font_medium().text_color(t.solid_foreground).cursor_pointer()
-                .on_click((_e, cx) => isComplete ? this.requestComplete(this.pendingAction.quest, true, cx) : this.requestStudy(this.pendingAction.quest, true, cx, Boolean(this.pendingAction.newSession)))
-                .child(isUnsaved ? (isComplete ? "已保存，完成本节" : "已保存，继续切换") : "确认切换")
+                .on_click((_e, cx) => this.requestStudy(this.pendingAction.quest, true, cx, Boolean(this.pendingAction.newSession)))
+                .child(isUnsaved ? "已保存，继续切换" : "确认切换")
             )
         )
     );
@@ -473,24 +439,17 @@ export default class AugmentMap extends View {
       .child(div().text_size(11.5).text_color(t.foreground).child(selectedQuest.question))
       .when(isCurrentOpen, (el) =>
         el.child(
-          v_flex().gap(6).pt(2)
-            .child(div().text_size(10.5).text_color(t.dim).child(isDoneOpen ? "已通关，可继续聊并更新笔记总结" : "聊懂后点「提炼总结」，微调笔记后点「完成本节」"))
+          h_flex().items_center().justify_between().gap(8).pt(2)
             .child(
-              h_flex().gap(6)
-                .child(
-                  h_flex().id("am-coach-summary").flex_1().h(28).px(8).items_center().justify_center().rounded(6)
-                    .bg(t.raised).border_1().border_color(t.accent).text_size(11).font_medium().text_color(t.accent)
-                    .when(busy, (b) => b.opacity(0.6))
-                    .when(!busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.selected)).on_click((_e, cx) => this.requestSummary(selectedQuest, cx)))
-                    .child(this.summarizingId === selectedQuest.id ? "发送中…" : "提炼总结")
-                )
-                .child(
-                  h_flex().id("am-complete-quest").flex_none().h(28).px(10).items_center().justify_center().rounded(6)
-                    .bg(t.solid).text_size(11.5).font_medium().text_color(t.solid_foreground)
-                    .when(busy, (b) => b.opacity(0.6))
-                    .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.requestComplete(selectedQuest, false, cx)))
-                    .child(this.completingId === selectedQuest.id ? "保存中…" : isDoneOpen ? "同步笔记" : "完成本节")
-                )
+              div().flex_1().min_w(0).text_size(10.5).text_color(t.dim)
+                .child(isDoneOpen ? "继续聊完可补充笔记与卡片" : "聊懂后一键写总结、生卡并完成")
+            )
+            .child(
+              h_flex().id("am-coach-summary").flex_none().h(28).px(12).items_center().justify_center().rounded(6)
+                .bg(t.solid).text_size(11.5).font_medium().text_color(t.solid_foreground)
+                .when(busy, (b) => b.opacity(0.6))
+                .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.requestSummary(selectedQuest, cx)))
+                .child(this.summarizingId === selectedQuest.id ? "发送中…" : "提炼总结")
             )
         )
       )

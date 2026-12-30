@@ -715,13 +715,22 @@ def request_coach_summary_in_herdr(
     if _terminal_is_working(target):
         raise CoachBusyError(addr, "Coach 正在回答中，请等它回复完再请求写总结。")
 
-    prompt = (
-        f"我懂了，准备结束课题「{quest.title}」(`{quest.id}`)。请读取最新的 AGENTS.md 并帮我一步收尾："
-        "1) 基于我们刚才讨论的核心动机（Motivation）与实现机制（Mechanism），先起草一份精炼总结写入本目录的 notes.md"
-        "（务必保留我已手写的内容，方便我在中栏直接微调）；"
-        "2) 提炼 1–2 张核心复习卡片（思想卡/结构卡）列出，等我确认后写入 FSRS 复习库。"
-        "我微调完笔记后会在左栏点「完成本节」结束学习。"
-    )
+    if quest.is_done:
+        prompt = (
+            f"我刚补充聊完已通关课题「{quest.title}」(`{quest.id}`)，已授权你直接执行本次「提炼总结」："
+            "1) 把刚才新讨论的核心收获补充整理进本目录的 notes.md（务必保留我已有的笔记内容，方便我微调）；"
+            "2) 如有新的关键盲点或概念，补充提炼 1–2 张核心复习卡片调用 `augment _coach add-card` 写入 FSRS 复习库。"
+            "完成后简短汇报你补充的要点即可。"
+        )
+    else:
+        prompt = (
+            f"我懂了，已授权你直接执行当前课题「{quest.title}」(`{quest.id}`) 的一键「提炼总结」收尾（请遵循最新 AGENTS.md，无需再次追问确认）："
+            "1) 基于我们刚才讨论的核心动机（Motivation）与实现机制（Mechanism），起草一份精炼总结写入本目录的 notes.md"
+            "（务必保留我已手写的内容，方便我在中栏直接微调）；"
+            "2) 提炼 1–2 张核心复习卡片（思想卡/结构卡，每张严格 1 个问号、答案 ≤ 120 字），直接调用 `augment _coach add-card` 写入 FSRS 复习库；"
+            "3) 直接调用 `augment _coach pass`（传 `--motivation` 与 `--mechanism`，可选 `--assumptions`/`--boundaries`）将本课题标记为已完成。"
+            "全部完成后简短汇报写入的总结要点与卡片清单，我在中栏微调笔记即可。"
+        )
     sent = runner(["hc", "send", addr, prompt])
     if sent.returncode != 0:
         detail = (sent.stderr or sent.stdout or f"exit {sent.returncode}").strip()

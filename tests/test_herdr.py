@@ -320,7 +320,7 @@ def test_request_coach_summary_and_save_notes_before_complete(tmp_path: Path, mo
         q1 = workflow.add_quest(db, question="Why steer works?", title="Steer")
         r1 = open_study_in_herdr(db, q1, runner=fake_runner, sleep_fn=lambda _: None)
 
-        # Request summary sends wrap-up prompt to live Coach via `hc send`
+        # Request summary sends one-shot wrap-up prompt (notes.md + add-card + pass) to live Coach via `hc send`
         res = request_coach_summary_in_herdr(db, q1, runner=fake_runner)
         assert res["ok"] is True
         assert res["coach_terminal"] == r1.coach_terminal
@@ -328,6 +328,8 @@ def test_request_coach_summary_and_save_notes_before_complete(tmp_path: Path, mo
         assert len(send_calls) == 1
         assert send_calls[0][2] == r1.coach_terminal
         assert "notes.md" in send_calls[0][3]
+        assert "augment _coach pass" in send_calls[0][3]
+        assert "augment _coach add-card" in send_calls[0][3]
 
         # If Coach is working, requesting summary raises CoachBusyError
         for t in state["hc_terminals"]:
