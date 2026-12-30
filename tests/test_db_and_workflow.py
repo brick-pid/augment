@@ -250,6 +250,7 @@ def test_coach_instructions_enforce_confirm_and_readonly_notes(tmp_path: Path) -
         assert "augment _coach" in instructions
         assert "确认" in instructions
         assert "notes.md" in instructions and "保留用户已手写的内容" in instructions
+        assert "augment _coach finish" in instructions
         assert "动机" in instructions and "实现机制即可通关" in instructions
         assert "假设与边界为可选延伸" in instructions
         # Auto mode preserved on default agy launch

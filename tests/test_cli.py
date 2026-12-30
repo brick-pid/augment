@@ -240,3 +240,114 @@ def test_atomic_agent_crud_primitives_get_create_update_delete(tmp_path: Path, m
     assert notes_file.is_file() and "handwritten" in notes_file.read_text(encoding="utf-8")
     # ui_state.json and learning_profile.md are synced immediately
     assert "multimodal-agent" not in (tmp_path / "learning_profile.md").read_text(encoding="utf-8")
+
+
+def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AUGMENT_HOME", str(tmp_path))
+
+    # Start studying react-vs-cot and add handwritten notes
+    assert runner.invoke(app, ["study", "react-vs-cot", "--no-herdr", "--json"]).exit_code == 0
+    notes_path = tmp_path / "quests" / "react-vs-cot" / "notes.md"
+    notes_path.write_text("# ReAct\n\n## 我的手写笔记\n- 关键直觉：先观察再想下一步。\n", encoding="utf-8")
+
+    # 1. Atomic failure: bad card (no question mark) must reject upfront without touching notes.md or quest status
+    bad = runner.invoke(
+        app,
+        [
+            "_coach",
+            "finish",
+            "react-vs-cot",
+            "--motivation",
+            "避免长程规划失真",
+            "--mechanism",
+            "Thought-Action-Observation 交替闭环",
+            "--notes-summary",
+            "这段总结不应写入",
+            "--card",
+            "idea::没有问号的坏卡片::简短回答",
+        ],
+    )
+    assert bad.exit_code == 1
+    assert "问号" in json.loads(bad.output)["error"]
+    assert "这段总结不应写入" not in notes_path.read_text(encoding="utf-8")
+    assert json.loads(runner.invoke(app, ["_api", "get", "react-vs-cot"]).output)["quest"]["status"] == "active"
+
+    # 2. First valid finish: upserts summary block, keeps handwritten lines, creates 2 cards, marks done, returns Heptabase payload
+    res1 = runner.invoke(
+        app,
+        [
+            "_coach",
+            "finish",
+            "react-vs-cot",
+            "--motivation",
+            "纯推理易产生幻觉，需要外部环境反馈纠偏",
+            "--mechanism",
+            "将 Thought 推理轨迹与 Action/Observation 工具执行交替耦合",
+            "--notes-summary",
+            "- 动机：用环境观测校准每步推理。\n- 机制：Thought -> Action -> Observation 循环。",
+            "--card",
+            "idea::为什么 ReAct 比纯 CoT 更不容易在多步任务中产生事实幻觉？::因为每步推理后都会通过 Action 获取真实环境 Observation，及时纠正错误假设。",
+            "--card",
+            "structure::ReAct 在执行循环中如何把推理和行动耦合起来？::交替生成 Thought、Action 并在执行后将 Observation 拼回上下文作为下一步输入。",
+        ],
+    )
+    assert res1.exit_code == 0, res1.output
+    data1 = json.loads(res1.output)
+    assert data1["ok"] is True
+    assert data1["quest"]["status"] == "done"
+    assert data1["notes_updated"] is True
+    assert len(data1["cards_created"]) == 2
+    assert data1["next_quest_id"] == "reflexion-credit"
+
+    hb1 = data1["heptabase_sync"]
+    assert hb1["action"] == "create_and_place"
+    assert hb1["card_id"] is None
+    assert "纯推理易产生幻觉" in hb1["suggested_markdown"]
+    assert "Thought 推理轨迹" in hb1["suggested_markdown"]
+    assert "为什么 ReAct 比纯 CoT" in hb1["suggested_markdown"]
+
+    notes_after_1 = notes_path.read_text(encoding="utf-8")
+    assert "我的手写笔记" in notes_after_1
+    assert "先观察再想下一步" in notes_after_1
+    assert "<!-- augment:summary:start -->" in notes_after_1
+    assert "用环境观测校准每步推理" in notes_after_1
+
+    # 3. Link Heptabase card and run finish a second time: updates summary block in-place (no duplicate block),
+    # keeps handwritten text intact, and switches heptabase_sync action to update_in_place
+    card_uuid = "11111111-2222-4333-8444-555555555555"
+    wb_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    res2 = runner.invoke(
+        app,
+        [
+            "_coach",
+            "finish",
+            "react-vs-cot",
+            "--motivation",
+            "动态环境下需要观测闭环纠偏",
+            "--mechanism",
+            "Thought-Action-Observation 交替循环并写回上下文",
+            "--notes-summary",
+            "- 更新版总结：交替循环让推理始终锚定在真实观测上。",
+            "--heptabase-card-id",
+            card_uuid,
+            "--heptabase-whiteboard-id",
+            wb_uuid,
+        ],
+    )
+    assert res2.exit_code == 0, res2.output
+    data2 = json.loads(res2.output)
+    assert data2["quest"]["status"] == "done"
+    assert data2["heptabase_sync"]["action"] == "update_in_place"
+    assert data2["heptabase_sync"]["card_id"] == card_uuid
+    assert data2["heptabase_sync"]["whiteboard_id"] == wb_uuid
+
+    notes_after_2 = notes_path.read_text(encoding="utf-8")
+    assert "先观察再想下一步" in notes_after_2
+    assert notes_after_2.count("<!-- augment:summary:start -->") == 1
+    assert "更新版总结" in notes_after_2
+    assert "用环境观测校准每步推理" not in notes_after_2
+
+    # learning_profile.md reflects done quest + Heptabase link + finish interface
+    profile = (tmp_path / "learning_profile.md").read_text(encoding="utf-8")
+    assert "react-vs-cot" in profile and "Heptabase 已同步" in profile
+    assert "augment _coach finish" in (tmp_path / "SKILL.md").read_text(encoding="utf-8")

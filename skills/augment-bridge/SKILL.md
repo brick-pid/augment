@@ -71,6 +71,17 @@ augment _api delete <id> --recursive   # Subtree (ONLY after explicit user confi
 ```
 - Deleting removes the node from the tree while **preserving `quests/<id>/notes.md` on disk** so handwritten notes are never lost irreversibly.
 
+### 5) `finish` — One-shot atomic wrap-up when the user finishes learning a quest
+```bash
+augment _coach finish <id> \
+  --motivation "<一句话设计动机>" \
+  --mechanism "<一句话实现机制>" \
+  [--notes-summary "<精炼 Markdown 总结，安全写入 notes.md 且保留用户手写内容>"] \
+  [--card "idea::<只含1个问号的问题？>::<≤120字简明答案>"] \
+  [--card "structure::<只含1个问号的问题？>::<≤120字简明答案>"]
+```
+- Atomically updates `notes.md`, creates validated FSRS cards, marks the quest `done`, refreshes Herdr live, and returns a ready-to-sync `heptabase_sync` payload (`action` + `suggested_markdown`).
+
 ## 3. Recommendation & Restructuring Principles
 
 1. **Signal over noise**: Recommend at most **1–2** sharp questions framed around **Motivation + Implementation Mechanism** (never vague keywords like "学习 RAG").

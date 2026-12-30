@@ -487,6 +487,201 @@ def complete_quest_from_notes(
     return updated, parent, db.recommend_quest_id()
 
 
+_AUTO_SUMMARY_START = "<!-- augment:summary:start -->"
+_AUTO_SUMMARY_END = "<!-- augment:summary:end -->"
+
+
+def upsert_notes_summary(notes_path: Path, summary_markdown: str) -> bool:
+    """Safely insert or replace the marked summary block in notes.md without wiping handwritten notes."""
+    clean = summary_markdown.strip()
+    if not clean:
+        return False
+
+    block = f"{_AUTO_SUMMARY_START}\n## 提炼总结\n\n{clean}\n{_AUTO_SUMMARY_END}\n"
+    notes_path.parent.mkdir(parents=True, exist_ok=True)
+    if not notes_path.exists():
+        notes_path.write_text(block, encoding="utf-8")
+        return True
+
+    existing = notes_path.read_text(encoding="utf-8")
+    if _AUTO_SUMMARY_START in existing and _AUTO_SUMMARY_END in existing:
+        pattern = re.compile(
+            re.escape(_AUTO_SUMMARY_START) + r".*?" + re.escape(_AUTO_SUMMARY_END) + r"\n?",
+            re.DOTALL,
+        )
+        updated = pattern.sub(block, existing, count=1)
+    else:
+        sep = "\n\n" if existing.strip() else ""
+        updated = existing.rstrip() + sep + block
+    notes_path.write_text(updated, encoding="utf-8")
+    return True
+
+
+def render_heptabase_card_markdown(
+    quest: Quest,
+    *,
+    motivation: str = "",
+    mechanism: str = "",
+    assumptions: str = "",
+    boundaries: str = "",
+    notes_summary: str = "",
+    cards: Iterable[Card] = (),
+) -> str:
+    """Render ready-to-save Hepta Markdown for a single evergreen concept card."""
+    lines: list[str] = [
+        f"# {quest.title}",
+        "",
+        f"> 来源：Augment 练功房课题 `{quest.id}`",
+        f"> 核心问题：{quest.question}",
+        "",
+    ]
+    if motivation.strip():
+        lines.extend(["## 动机（Motivation）", "", motivation.strip(), ""])
+    if mechanism.strip():
+        lines.extend(["## 实现机制（Mechanism / Implementation）", "", mechanism.strip(), ""])
+    if notes_summary.strip() and not (motivation.strip() and mechanism.strip()):
+        lines.extend(["## 核心总结", "", notes_summary.strip(), ""])
+    elif notes_summary.strip():
+        lines.extend(["## 补充笔记", "", notes_summary.strip(), ""])
+
+    optional_bits: list[str] = []
+    if assumptions.strip():
+        optional_bits.append(f"- **前提假设**：{assumptions.strip()}")
+    if boundaries.strip():
+        optional_bits.append(f"- **失效边界**：{boundaries.strip()}")
+    if optional_bits:
+        lines.extend(["## 延伸（假设与边界）", "", *optional_bits, ""])
+
+    card_list = list(cards)
+    if card_list:
+        lines.extend(["## 核心复习问答", ""])
+        for c in card_list:
+            lines.append(f"- **Q**：{c.question}")
+            lines.append(f"  - **A**：{c.answer}")
+        lines.append("")
+
+    if quest.refs:
+        lines.extend(["## 参考资料", ""])
+        for ref in quest.refs:
+            lines.append(f"- [{ref.title}]({ref.url})")
+        lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def finish_quest(
+    db: AugmentDB,
+    quest_ref: str,
+    *,
+    motivation: str = "",
+    mechanism: str = "",
+    assumptions: str = "",
+    boundaries: str = "",
+    conclusion: str = "",
+    notes_summary: str = "",
+    cards: Iterable[tuple[CardType, str, str]] = (),
+    heptabase_card_id: str | None = None,
+    heptabase_whiteboard_id: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, object]:
+    """Atomic one-shot Agent wrap-up: upsert notes.md summary + validate/create cards + pass quest + prepare Heptabase payload."""
+    quest = db.resolve_quest(quest_ref)
+    if quest.kind in {QuestKind.GOAL, QuestKind.DOMAIN}:
+        raise ValueError(f"「{quest.title}」是分组节点，不能直接收尾通关。")
+    if db.get_children(quest.id):
+        raise ValueError("该课题已拆出子题，请等子题全部完成后使用 merge 合并。")
+
+    card_specs = list(cards)
+    # Validate ALL cards upfront so partial writes never happen on a bad card.
+    for _ctype, q_text, a_text in card_specs:
+        validate_card_quality(q_text, a_text)
+
+    final_conclusion = format_teachback_conclusion(
+        conclusion=conclusion,
+        mechanism=mechanism,
+        motivation=motivation,
+        assumptions=assumptions,
+        boundaries=boundaries,
+    )
+    if not final_conclusion and notes_summary.strip():
+        final_conclusion = notes_summary.strip()[:800]
+    if not final_conclusion:
+        raise ValueError("finish 收尾需要提供 --motivation / --mechanism、--conclusion 或 --notes-summary。")
+
+    qdir = ensure_quest_workspace(db, quest.id)
+    summary_body = notes_summary.strip() or final_conclusion
+    notes_updated = upsert_notes_summary(qdir / "notes.md", summary_body)
+
+    created_cards: list[Card] = []
+    for ctype, q_text, a_text in card_specs:
+        created_cards.append(
+            db.create_card(
+                quest_id=quest.id,
+                card_type=ctype,
+                question=q_text,
+                answer=a_text,
+                sync_ui=False,
+            )
+        )
+
+    if quest.status == QuestStatus.TODO:
+        quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
+    elif quest.status == QuestStatus.PARKED:
+        quest = resume_quest(db, quest.id, now=now, sync_ui=False)
+
+    updated = db.transition_status(
+        quest.id,
+        QuestStatus.DONE,
+        conclusion=final_conclusion,
+        flush_timer=True,
+        now=now,
+        sync_ui=False,
+    )
+    if heptabase_card_id:
+        updated = db.set_quest_heptabase(
+            updated.id,
+            heptabase_card_id,
+            whiteboard_id=heptabase_whiteboard_id,
+            sync_ui=False,
+        )
+
+    sync_quest_and_parent_files(db, updated.id)
+    sync_coach_instructions(db, updated)
+    parent = db.get_quest(updated.parent_id) if updated.parent_id else None
+    if parent is not None:
+        sync_coach_instructions(db, parent)
+    db.export_ui_state(now=now)
+
+    all_cards = db.list_cards(quest_id=updated.id)
+    hb_markdown = render_heptabase_card_markdown(
+        updated,
+        motivation=motivation,
+        mechanism=mechanism,
+        assumptions=assumptions,
+        boundaries=boundaries,
+        notes_summary=notes_summary,
+        cards=all_cards,
+    )
+    next_id = db.recommend_quest_id()
+    next_q = db.get_quest(next_id) if next_id else None
+    return {
+        "ok": True,
+        "quest": updated.model_dump(),
+        "parent": parent.model_dump() if parent else None,
+        "notes_path": str(qdir / "notes.md"),
+        "notes_updated": notes_updated,
+        "cards_created": [c.model_dump() for c in created_cards],
+        "next_quest_id": next_id,
+        "next_quest_title": next_q.title if next_q else None,
+        "heptabase_sync": {
+            "action": "update_in_place" if updated.heptabase_card_id else "create_and_place",
+            "card_id": updated.heptabase_card_id,
+            "whiteboard_id": updated.heptabase_whiteboard_id,
+            "suggested_markdown": hb_markdown,
+        },
+    }
+
+
 def park_quest(db: AugmentDB, quest_ref: str, *, now: datetime | None = None) -> Quest:
     """Park a non-done quest."""
     quest = db.resolve_quest(quest_ref)

@@ -141,13 +141,15 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
    - 质量门禁：问题必须且只能包含 **1 个问号**；答案不超过 **120 字**。
 6. **执行写命令的确认规则**：
    - 平时讨论中调用会修改状态的 `augment _coach` 写命令前，必须先在对话中列出拟变更内容，**等待用户明确回复确认后再执行**。
-   - **例外（一键收尾授权）**：当用户点击左栏「提炼总结」或明确要求「提炼总结 / 帮我收尾完成」时，即视为已授权一次性完成收尾（写总结入 `notes.md` + 提炼 1–2 张核心卡 + 调用 `pass` 标记通关），直接执行并简短汇报结果即可，无需再二次追问确认。
+   - **自然对话一键收尾授权（无需按钮、无需二次确认）**：当用户在对话中直接表达「我学会了 / 懂了 / 提炼总结 / 帮我总结 / 收尾 / 结束这节」时，即视为已授权一次性完成全部收尾，直接按以下 2 步执行并简短汇报结果，不要再反问「是否确认执行」：
+     1. 调用原子收尾接口 **`augment _coach finish {quest.id}`**，一次性把核心**动机 + 实现机制**总结安全写入 `notes.md`（自动保留用户手写内容，不清空覆盖）、写入 1–2 张核心 FSRS 复习卡片（严格 1 个问号、答案 ≤ 120 字）并将课题标记为 `✓ 已通关`；该命令还会返回可直接同步的 `heptabase_sync` 载荷（含现成的 `suggested_markdown` 与 `action`）。
+     2. 若当前会话可用 `heptabase-mcp`，直接用返回的 `heptabase_sync` 同步为 1 张 Heptabase 笔记卡（`create_and_place` 时读 `read_space_instructions` → `create_object` → `place_whiteboard_objects(destination={{"type": "auto"}})` → `augment _coach link-heptabase`；`update_in_place` 时 `read_object` → `edit_note_card_content`）。
 7. **`notes.md` 的协作边界（学习中不乱改，收尾时帮写总结草稿）**：
    - 平时讨论过程中不要擅自改动 `notes.md`；
-   - 当用户触发「提炼总结」时，基于刚才讨论的核心**动机 + 实现机制**，把精炼总结写入 `notes.md`（**务必保留用户已手写的内容**，不要清空覆盖），方便用户在中栏微调；同时提炼 1–2 张核心复习卡片存入 FSRS 库，并调用 `augment _coach pass` 将当前课题标记为已完成（若课题已通关，则仅补充 `notes.md` 与新卡片，保持 `done` 状态）。
+   - 仅当用户表达「学会了 / 提炼总结 / 帮我写总结」时，把精炼总结写入 `notes.md`（保留用户已手写的内容），方便用户在中栏微调。
 8. **Heptabase 知识库同步（当会话中可用 `heptabase-mcp` 时自动生效）**：
    - 若当前会话未挂载 `heptabase-mcp`，直接跳过此步，不报错。
-   - 若可用，在执行「提炼总结」时把本课题同步为 **1 张 Heptabase 笔记卡**（Hepta Markdown，以精炼 `# 标题` 开头，包含：核心问题、动机 Motivation、实现机制 Mechanism、核心复习问答，以及可选延伸/参考资料）：
+   - 若可用，在用户触发收尾/提炼总结时把本课题同步为 **1 张 Heptabase 笔记卡**（Hepta Markdown，以精炼 `# 标题` 开头，包含：核心问题、动机 Motivation、实现机制 Mechanism、核心复习问答，以及可选延伸/参考资料）：
      - **首次同步（`Heptabase 卡片 ID` 为空）**：
        1. 先调用 `read_space_instructions`（遵循用户自己的 Space Instructions 分类与白板放置规则）；
        2. 调用 `create_object(objectType="card", content=...)` 创建笔记卡；
@@ -189,13 +191,16 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
    ```bash
    augment _coach split {quest.id} --sub "子题1标题::子题1核心问题" --sub "子题2标题::子题2核心问题"
    ```
-3. **叶子课题讲回去通关**（仅无子题的课题；讲清**动机 + 机制**并经用户确认后即可调用；`--assumptions` 与 `--boundaries` 为可选，未聊到无需传）：
+3. **一键收尾原子接口（推荐：写 `notes.md` 总结 + 建 FSRS 卡片 + 标记通关 + 返回 Heptabase 同步载荷）**：
    ```bash
-   augment _coach pass {quest.id} \\
+   augment _coach finish {quest.id} \\
      --motivation "一句话设计动机" \\
-     --mechanism "一句话实现机制"
+     --mechanism "一句话实现机制" \\
+     --notes-summary "写入 notes.md 的精炼总结（保留用户手写内容）" \\
+     --card "idea::只问一件事的问题？::不超过120字的简明结论" \\
+     --card "structure::另一张核心结构卡问题？::不超过120字的简明结论"
    ```
-   若对话中顺带讨论了前提假设或失效边界，可按需追加 `--assumptions "..."` / `--boundaries "..."`。
+   （如聊到了前提假设或失效边界，可追加 `--assumptions "..."` / `--boundaries "..."`；若仅需单独通关或单独加卡，也可用 `augment _coach pass` / `augment _coach add-card`。）
 4. **子题全部通关后合并回父题**（仅 `ready` 状态；确认后调用）：
    ```bash
    augment _coach merge {quest.id} --synthesis "由子题结论推出的父题完整结论"
@@ -270,7 +275,7 @@ def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
     return (
         f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的练功。"
         f"核心问题：{quest.question}。"
-        "请用 2–3 句话开场：重申问题，邀请我先用自己的话聊直觉（聊透核心动机与实现机制即可通关，假设与边界作为可选 follow-up）；"
+        "请用 2–3 句话开场：重申问题，邀请我先用自己的话聊直觉（聊透核心动机与实现机制后，我直接跟你说「学会了，提炼总结」你就帮我写笔记、生卡、通关并同步 Heptabase；假设与边界作为可选 follow-up）；"
         "如果我卡住再引导我自己拆题。默认只追问，不要直接剧透答案。"
     )
 

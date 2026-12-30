@@ -19,7 +19,7 @@ export default class AugmentMap extends View {
   init(_props, cx) {
     Object.assign(this, {
       state: null, error: null, missingCli: false, loading: false,
-      switchingId: null, summarizingId: null,
+      switchingId: null,
       pendingAction: null, selectedId: null, lastExpandedActiveId: null,
       lastClickId: null, lastClickAt: 0, filter: "all",
       scroll: ScrollHandle.new(), handle: cx.focus_handle(),
@@ -56,7 +56,7 @@ export default class AugmentMap extends View {
 
   resolveDataDir() { return this.dataDir || defaultDataDir(home(), window()?.platform); }
   snapshotPath() { return joinPath(this.resolveDataDir(), "ui_state.json"); }
-  isBusy() { return Boolean(this.switchingId || this.summarizingId); }
+  isBusy() { return Boolean(this.switchingId); }
   currentRows() { return visibleQuests(this.state?.quests ?? [], this.filter, this.collapsed); }
 
   bootstrap(cx) {
@@ -212,29 +212,6 @@ export default class AugmentMap extends View {
         this.switchingId = null;
         this.lastSnapshotRaw = null;
         await this.readSnapshot(cx);
-        cx.notify();
-      }
-    });
-  }
-
-  requestSummary(quest, cx) {
-    if (!quest || this.isBusy()) return;
-    this.pendingAction = null;
-    this.summarizingId = quest.id;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        const res = await exec("augment", ["_api", "request-summary", quest.id]);
-        const parsed = tryParseJson(res.stdout);
-        if (res.code === 0 && parsed?.ok) {
-          notify({ title: "正在提炼总结", body: "Coach 将写入 notes.md、生成复习卡片并完成本节。", level: "success" });
-        } else {
-          notify({ title: "提炼总结失败", body: parsed?.error || (res.stderr || res.stdout || "无法联系 Coach").trim(), level: "error" });
-        }
-      } catch (err) {
-        notify({ title: "提炼总结失败", body: String(err?.message ?? err), level: "error" });
-      } finally {
-        this.summarizingId = null;
         cx.notify();
       }
     });
@@ -439,18 +416,8 @@ export default class AugmentMap extends View {
       .child(div().text_size(11.5).text_color(t.foreground).child(selectedQuest.question))
       .when(isCurrentOpen, (el) =>
         el.child(
-          h_flex().items_center().justify_between().gap(8).pt(2)
-            .child(
-              div().flex_1().min_w(0).text_size(10.5).text_color(t.dim)
-                .child(isDoneOpen ? "继续聊完可补充笔记与卡片" : "聊懂后一键写总结、生卡并完成")
-            )
-            .child(
-              h_flex().id("am-coach-summary").flex_none().h(28).px(12).items_center().justify_center().rounded(6)
-                .bg(t.solid).text_size(11.5).font_medium().text_color(t.solid_foreground)
-                .when(busy, (b) => b.opacity(0.6))
-                .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.requestSummary(selectedQuest, cx)))
-                .child(this.summarizingId === selectedQuest.id ? "发送中…" : "提炼总结")
-            )
+          div().pt(2).text_size(10.5).text_color(t.dim)
+            .child(isDoneOpen ? "已通关 · 可在右侧继续聊并说「提炼总结」更新笔记" : "聊懂后在右侧说「学会了，提炼总结」自动收尾")
         )
       )
       .when(!isGroup && !isCurrentOpen, (el) =>

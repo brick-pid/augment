@@ -601,6 +601,62 @@ def coach_split(
         )
 
 
+@coach_app.command("finish")
+def coach_finish(
+    quest_ref: Annotated[str, typer.Argument(help="课题 ID")],
+    motivation: Annotated[str, typer.Option("--motivation", help="核心：设计动机")] = "",
+    mechanism: Annotated[str, typer.Option("--mechanism", help="核心：实现机制")] = "",
+    assumptions: Annotated[str, typer.Option("--assumptions", help="可选：前提假设")] = "",
+    boundaries: Annotated[str, typer.Option("--boundaries", help="可选：失效边界")] = "",
+    conclusion: Annotated[str, typer.Option("--conclusion", "-c", help="可选：补充结论")] = "",
+    notes_summary: Annotated[str, typer.Option("--notes-summary", help="写入 notes.md 提炼总结区的 Markdown（保留手写内容）")] = "",
+    card: Annotated[Optional[list[str]], typer.Option("--card", help="复习卡片，格式 'idea::问题？::答案' 或 'structure::问题？::答案'（可重复）")] = None,
+    heptabase_card_id: Annotated[Optional[str], typer.Option("--heptabase-card-id", help="已绑定的 Heptabase 卡片 UUID（可选）")] = None,
+    heptabase_whiteboard_id: Annotated[Optional[str], typer.Option("--heptabase-whiteboard-id", help="Heptabase 白板 UUID（可选）")] = None,
+) -> None:
+    """一键收尾原子接口：安全写入 notes.md 总结 + 生成 FSRS 卡片 + 标记通关 + 返回 Heptabase 同步载荷。"""
+    from augment import workflow
+
+    parsed_cards: list[tuple[CardType, str, str]] = []
+    for raw in card or []:
+        parts = raw.split("::")
+        if len(parts) != 3:
+            typer.echo(
+                json.dumps(
+                    {"ok": False, "error": f"--card 格式错误，应为 'idea::问题？::答案' 或 'structure::问题？::答案'：{raw}"},
+                    ensure_ascii=False,
+                )
+            )
+            raise typer.Exit(1)
+        ctype_raw, q_text, a_text = (p.strip() for p in parts)
+        try:
+            ctype = CardType(ctype_raw.lower())
+        except ValueError as exc:
+            typer.echo(json.dumps({"ok": False, "error": f"不支持的卡片类型 '{ctype_raw}'（仅支持 idea / structure）"}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        parsed_cards.append((ctype, q_text, a_text))
+
+    with _open_db() as db:
+        try:
+            payload = workflow.finish_quest(
+                db,
+                quest_ref,
+                motivation=motivation,
+                mechanism=mechanism,
+                assumptions=assumptions,
+                boundaries=boundaries,
+                conclusion=conclusion,
+                notes_summary=notes_summary,
+                cards=parsed_cards,
+                heptabase_card_id=heptabase_card_id,
+                heptabase_whiteboard_id=heptabase_whiteboard_id,
+            )
+        except (KeyError, ValueError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
 @coach_app.command("pass")
 def coach_pass(
     quest_ref: Annotated[str, typer.Argument(help="叶子课题 ID")],
