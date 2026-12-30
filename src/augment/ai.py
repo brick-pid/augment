@@ -1,30 +1,47 @@
-"""Smart AI parent-node recommendation for new Augment quests (Gemini 4 Helium / Neon)."""
+"""Smart parent-node recommendation via the configured Coach Agent CLI (with offline lexical fallback).
+
+Reuses the user's existing Coach CLI login (e.g. `agy --output-format json --json-schema`),
+eliminating standalone REST clients and API key management.
+"""
 
 from __future__ import annotations
 
 import json
 import os
 import re
-import urllib.error
-import urllib.request
-from pathlib import Path
+import shutil
+import subprocess
 from typing import Any, Callable
 
 from pydantic import BaseModel, Field
 
+from augment.coach import normalize_agent_name
 from augment.db import AugmentDB
+from augment.herdr.client import CommandOutput
 from augment.models import Quest, QuestKind
-from augment.paths import _dev_checkout_root, augment_home
+from augment.platform import agy_binary
 
-DEFAULT_GEMINI_MODEL = "gemini-4-helium"
-DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_TIMEOUT_SECONDS = 15.0
+DEFAULT_TIMEOUT_SECONDS = 25.0
 
-MODEL_ALIASES: dict[str, str] = {
-    "helium": "gemini-4-helium",
-    "neon": "gemini-4-neon",
-    "carbon": "gemini-4-carbon",
-    "hydrogen": "gemini-4-hydrogen",
+SUGGEST_PARENT_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "suggested_title": {"type": "string"},
+        "recommendations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "parent_id": {"type": "string"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["parent_id", "reason"],
+            },
+            "minItems": 1,
+            "maxItems": 3,
+        },
+    },
+    "required": ["suggested_title", "recommendations"],
 }
 
 
@@ -44,98 +61,18 @@ class ParentSuggestionResult(BaseModel):
     fallback_reason: str | None = None
 
 
-HttpPostFn = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]]
+CliRunnerFn = Callable[[list[str], float], CommandOutput]
 
 
-def resolve_gemini_model(model: str | None = None) -> str:
-    raw = (model or os.environ.get("AUGMENT_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip()
-    if not raw:
-        return DEFAULT_GEMINI_MODEL
-    lower = raw.lower()
-    if lower in MODEL_ALIASES:
-        return MODEL_ALIASES[lower]
-    if raw.startswith("models/"):
-        return raw.split("/", 1)[1]
-    return raw
-
-
-def _read_first_line(path: Path) -> str | None:
-    try:
-        if not path.is_file():
-            return None
-        for line in path.read_text(encoding="utf-8").splitlines():
-            clean = line.strip()
-            if clean:
-                return clean
-    except OSError:
-        return None
-    return None
-
-
-def load_google_api_key(
-    home: Path | None = None,
-    *,
-    key_file: Path | None = None,
-) -> tuple[str | None, str | None]:
-    """Load a Google Gemini API key from explicit file, env vars, AUGMENT_HOME/.key, or local .key.
-
-    Never raises and never exposes the raw key in source labels.
-    """
-    if os.environ.get("AUGMENT_AI_OFFLINE") == "1":
-        return None, None
-
-    if key_file is not None:
-        val = _read_first_line(key_file.expanduser())
-        if val:
-            return val, "key_file"
-
-    env_file = os.environ.get("AUGMENT_API_KEY_FILE")
-    if env_file:
-        val = _read_first_line(Path(env_file).expanduser())
-        if val:
-            return val, "env_file"
-
-    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
-        val = (os.environ.get(env_name) or "").strip()
-        if val:
-            return val, f"env:{env_name}"
-
-    data_dir = (home or augment_home()).resolve()
-    for name in (".key", "gemini.key"):
-        val = _read_first_line(data_dir / name)
-        if val:
-            return val, f"home:{name}"
-
-    dev_root = _dev_checkout_root()
-    if dev_root is not None:
-        val = _read_first_line(dev_root / ".key")
-        if val:
-            return val, "workspace:.key"
-
-    val = _read_first_line(Path.cwd() / ".key")
-    if val:
-        return val, "cwd:.key"
-
-    return None, None
-
-
-def _default_http_post(
-    url: str,
-    headers: dict[str, str],
-    payload: dict[str, Any],
-    timeout: float,
-) -> dict[str, Any]:
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+def _default_cli_runner(argv: list[str], timeout: float) -> CommandOutput:
+    proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+    return CommandOutput(returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
 
 
 def _tokenize(text: str) -> set[str]:
     lower = text.lower()
     tokens: set[str] = set(re.findall(r"[a-z0-9][a-z0-9_-]*", lower))
-    cjk_runs = re.findall(r"[\u4e00-\u9fff]+", lower)
-    for run in cjk_runs:
+    for run in re.findall(r"[\u4e00-\u9fff]+", lower):
         if len(run) == 1:
             tokens.add(run)
         else:
@@ -151,17 +88,14 @@ def _local_suggest_parents(
     fallback_reason: str | None = None,
     max_results: int = 3,
 ) -> ParentSuggestionResult:
-    """Fast offline lexical fallback when no API key is configured or network is unavailable."""
+    """Fast offline lexical fallback when Agent CLI is unavailable or offline."""
     q_tokens = _tokenize(question)
     scored: list[tuple[float, Quest]] = []
 
     for node in candidates:
         title_tokens = _tokenize(f"{node.title} {node.id}")
         body_tokens = _tokenize(node.question)
-        overlap_title = len(q_tokens & title_tokens)
-        overlap_body = len(q_tokens & body_tokens)
-        score = overlap_title * 3.0 + overlap_body * 1.0
-        # Prefer capability domains as clean default parents when scores are close.
+        score = len(q_tokens & title_tokens) * 3.0 + len(q_tokens & body_tokens)
         if node.kind == QuestKind.DOMAIN and score > 0:
             score += 1.5
         elif node.kind == QuestKind.GOAL:
@@ -174,33 +108,18 @@ def _local_suggest_parents(
     for score, node in scored:
         if score <= 0 and recs:
             break
-        if score > 0:
-            reason = f"与「{node.title}」关键词主题高度相关"
-        elif node.kind == QuestKind.GOAL:
-            reason = "未命中具体子域，默认挂接在长期目标下"
-        else:
-            reason = f"可作为「{node.title}」下的扩展课题"
-        recs.append(
-            ParentRecommendation(
-                parent_id=node.id,
-                title=node.title,
-                kind=node.kind.value,
-                reason=reason,
-            )
+        reason = (
+            f"与「{node.title}」关键词主题高度相关"
+            if score > 0
+            else ("未命中具体子域，默认挂接在长期目标下" if node.kind == QuestKind.GOAL else f"可作为「{node.title}」下的扩展课题")
         )
+        recs.append(ParentRecommendation(parent_id=node.id, title=node.title, kind=node.kind.value, reason=reason))
         if len(recs) >= max_results:
             break
 
     if not recs and candidates:
         first = next((c for c in candidates if c.id == "root"), candidates[0])
-        recs.append(
-            ParentRecommendation(
-                parent_id=first.id,
-                title=first.title,
-                kind=first.kind.value,
-                reason="默认挂接在根目标下",
-            )
-        )
+        recs.append(ParentRecommendation(parent_id=first.id, title=first.title, kind=first.kind.value, reason="默认挂接在根目标下"))
 
     return ParentSuggestionResult(
         ok=True,
@@ -213,53 +132,91 @@ def _local_suggest_parents(
 
 
 def _build_prompt(question: str, ordered: list[tuple[Quest, int]]) -> str:
-    lines: list[str] = []
-    for quest, depth in ordered:
-        indent = "  " * depth
-        q_brief = quest.question.replace("\n", " ")[:90]
-        lines.append(f"{indent}- id=`{quest.id}` | kind={quest.kind.value} | title={quest.title} | question={q_brief}")
-    tree_text = "\n".join(lines)
+    lines = [
+        f"{'  ' * depth}- id=`{quest.id}` | kind={quest.kind.value} | title={quest.title} | question={quest.question.replace(chr(10), ' ')[:90]}"
+        for quest, depth in ordered
+    ]
     return (
-        "你是 Augment 学习树的课题分类助手。\n"
-        "用户正准备添加一个新课题，请你根据下面的现有课题树，推荐最适合挂载的 1 到 3 个父节点（按匹配度从高到低排序）。\n\n"
-        "规则：\n"
-        "1. 优先推荐最贴合的能力域（kind=domain）；如果新问题明显是某个已有具体课题（kind=quest）的深入延伸或子问题，也可以推荐该具体课题。\n"
-        "2. 只有当问题跨越所有现有能力域或属于全新方向时，才推荐根目标（kind=goal）。\n"
-        "3. `parent_id` 必须严格使用课题树中真实存在的 id。\n"
-        "4. 每条 `reason` 用一句简明中文说明理由（不超过 28 字）。\n"
-        "5. 同时给出一个简洁标题 `suggested_title`（不超过 20 字）。\n"
-        '6. 只输出合法 JSON，格式：{"recommendations": [{"parent_id": "...", "reason": "..."}], "suggested_title": "..."}\n\n'
-        f"现有课题树：\n{tree_text}\n\n"
+        "你是 Augment 学习树的课题分类助手。根据下面现有课题树，为用户新课题推荐 1–3 个最匹配的父节点（从高到低排序）。\n"
+        "规则：优先推荐能力域（kind=domain），若是已有课题的深入子问题也可推荐该课题；仅当全新方向时才推荐长期目标（kind=goal）；"
+        "parent_id 必须是树中真实存在的 id；每条 reason 用一句简明中文（≤28字）；suggested_title ≤20字。\n\n"
+        f"现有课题树：\n{chr(10).join(lines)}\n\n"
         f"用户新课题：\n{question.strip()}"
     )
 
 
-def _extract_response_text(response_json: dict[str, Any]) -> str:
-    candidates = response_json.get("candidates") or []
-    if not candidates:
-        raise ValueError("模型未返回候选结果")
-    parts = (candidates[0].get("content") or {}).get("parts") or []
-    texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
-    raw = "\n".join(texts).strip()
-    if not raw:
-        raise ValueError("模型返回内容为空")
-    # Strip optional markdown json fences if a model wraps output.
-    if raw.startswith("```"):
-        raw = re.sub(r"^```(?:json)?\s*", "", raw)
-        raw = re.sub(r"\s*```$", "", raw)
-    return raw.strip()
+def _build_agent_suggest_argv(
+    agent: str,
+    prompt: str,
+    *,
+    model: str | None = None,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> list[str] | None:
+    schema_json = json.dumps(SUGGEST_PARENT_JSON_SCHEMA, ensure_ascii=False, separators=(",", ":"))
+    chosen = normalize_agent_name(agent)
+    if chosen == "agy":
+        argv = [
+            agy_binary(),
+            "--output-format",
+            "json",
+            "--json-schema",
+            schema_json,
+            "--effort",
+            "low",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{max(5, int(timeout))}s",
+        ]
+        if model:
+            argv.extend(["--model", model])
+        argv.extend(["-p", prompt])
+        return argv
+    if chosen == "claude":
+        argv = ["claude", "-p", prompt, "--output-format", "json", "--json-schema", schema_json]
+        if model:
+            argv.extend(["--model", model])
+        return argv
+    if chosen == "gemini":
+        return ["gemini", "-p", prompt, "--output-format", "json"]
+    return None
+
+
+def _strip_json_fences(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def _parse_agent_payload(stdout: str) -> dict[str, Any]:
+    data = json.loads(_strip_json_fences(stdout))
+    if not isinstance(data, dict):
+        raise ValueError("Agent 输出不是 JSON 对象")
+    for key in ("structured_output", "result", "response"):
+        val = data.get(key)
+        if isinstance(val, dict):
+            return val
+        if isinstance(val, str) and val.strip():
+            try:
+                parsed = json.loads(_strip_json_fences(val))
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+    return data
 
 
 def suggest_parent(
     db: AugmentDB,
     question: str,
     *,
+    agent: str | None = None,
     model: str | None = None,
-    key_file: Path | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
-    http_post: HttpPostFn = _default_http_post,
+    runner: CliRunnerFn = _default_cli_runner,
 ) -> ParentSuggestionResult:
-    """Recommend 1–3 best parent nodes for a new quest using Gemini 4 Helium/Neon (with local fallback)."""
+    """Recommend 1–3 best parent nodes via Coach Agent CLI structured output (with local fallback)."""
     clean_q = question.strip()
     if not clean_q:
         raise ValueError("课题问题不能为空。")
@@ -269,75 +226,50 @@ def suggest_parent(
     if not candidates:
         return ParentSuggestionResult(ok=True, source="local", suggested_title=clean_q[:24], recommendations=[])
 
-    by_id = {q.id: q for q in candidates}
-    api_key, _source = load_google_api_key(db.home, key_file=key_file)
-    if not api_key:
-        return _local_suggest_parents(clean_q, candidates, fallback_reason="未配置 Google API Key，已使用本地匹配")
+    if os.environ.get("AUGMENT_AI_OFFLINE") == "1":
+        return _local_suggest_parents(clean_q, candidates, fallback_reason="离线模式，已使用本地匹配")
 
-    chosen_model = resolve_gemini_model(model)
-    base_url = (os.environ.get("AUGMENT_GEMINI_BASE_URL") or DEFAULT_GEMINI_BASE_URL).rstrip("/")
-    url = f"{base_url}/models/{chosen_model}:generateContent"
+    chosen_agent = normalize_agent_name(agent or db.get_coach_agent())
+    argv = _build_agent_suggest_argv(chosen_agent, _build_prompt(clean_q, ordered), model=model, timeout=timeout)
+    if argv is None:
+        return _local_suggest_parents(clean_q, candidates, fallback_reason=f"Agent {chosen_agent} 暂不支持单次结构化推荐，已使用本地匹配")
 
-    gen_config: dict[str, Any] = {
-        "responseMimeType": "application/json",
-        "temperature": 0.1,
-    }
-    if chosen_model.startswith("gemini-4-") or chosen_model.startswith("gemini-3"):
-        gen_config["thinkingConfig"] = {"thinkingLevel": "LOW"}
-
-    payload: dict[str, Any] = {
-        "contents": [{"role": "user", "parts": [{"text": _build_prompt(clean_q, ordered)}]}],
-        "generationConfig": gen_config,
-    }
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": api_key,
-    }
+    if runner is _default_cli_runner and not (os.path.isfile(argv[0]) or shutil.which(argv[0])):
+        return _local_suggest_parents(clean_q, candidates, fallback_reason=f"未检测到 {chosen_agent} CLI，已使用本地匹配")
 
     try:
-        resp_json = http_post(url, headers, payload, timeout)
-        raw_text = _extract_response_text(resp_json)
-        parsed = json.loads(raw_text)
-    except urllib.error.HTTPError as exc:
-        reason = f"Gemini API 返回 HTTP {exc.code}，已回退本地匹配"
-        return _local_suggest_parents(clean_q, candidates, fallback_reason=reason)
+        out = runner(argv, timeout + 5.0)
+        if out.returncode != 0 or not out.stdout.strip():
+            detail = (out.stderr or out.stdout or f"exit {out.returncode}").strip()[:100]
+            return _local_suggest_parents(clean_q, candidates, fallback_reason=f"{chosen_agent} 推荐失败（{detail}），已回退本地匹配")
+        parsed = _parse_agent_payload(out.stdout)
     except Exception as exc:
-        # Sanitize in case exception string ever echoed sensitive data.
-        msg = str(exc).replace(api_key, "***")[:100]
-        return _local_suggest_parents(clean_q, candidates, fallback_reason=f"AI 推荐暂不可用（{msg}），已回退本地匹配")
+        return _local_suggest_parents(clean_q, candidates, fallback_reason=f"AI 推荐暂不可用（{str(exc)[:100]}），已回退本地匹配")
 
-    raw_recs = parsed.get("recommendations") if isinstance(parsed, dict) else None
+    by_id = {q.id: q for q in candidates}
     recs: list[ParentRecommendation] = []
     seen: set[str] = set()
-    if isinstance(raw_recs, list):
-        for item in raw_recs:
-            if not isinstance(item, dict):
-                continue
-            pid = str(item.get("parent_id") or "").strip()
-            if not pid or pid not in by_id or pid in seen:
-                continue
-            seen.add(pid)
-            node = by_id[pid]
-            reason = str(item.get("reason") or "").strip()[:48] or f"主题归属「{node.title}」"
-            recs.append(
-                ParentRecommendation(
-                    parent_id=node.id,
-                    title=node.title,
-                    kind=node.kind.value,
-                    reason=reason,
-                )
-            )
-            if len(recs) >= 3:
-                break
+    for item in parsed.get("recommendations") or []:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("parent_id") or "").strip()
+        if not pid or pid not in by_id or pid in seen:
+            continue
+        seen.add(pid)
+        node = by_id[pid]
+        reason = str(item.get("reason") or "").strip()[:48] or f"主题归属「{node.title}」"
+        recs.append(ParentRecommendation(parent_id=node.id, title=node.title, kind=node.kind.value, reason=reason))
+        if len(recs) >= 3:
+            break
 
     if not recs:
         return _local_suggest_parents(clean_q, candidates, fallback_reason="AI 未返回有效父节点，已回退本地匹配")
 
-    suggested_title = str(parsed.get("suggested_title") or "").strip()[:32] if isinstance(parsed, dict) else ""
+    suggested_title = str(parsed.get("suggested_title") or "").strip()[:32]
     return ParentSuggestionResult(
         ok=True,
         source="ai",
-        model=chosen_model,
+        model=model or chosen_agent,
         suggested_title=suggested_title or clean_q[:24],
         recommendations=recs,
     )

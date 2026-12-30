@@ -111,6 +111,7 @@ def test_emacs_theme_follows_herdr_appearance(tmp_path: Path, monkeypatch: pytes
     assert "augment--on-after-revert" in elisp and "after-revert-hook" in elisp
     assert "auto-save-visited-mode" in elisp and "auto-save-visited-interval 1" in elisp
     assert "augment--on-focus-change" in elisp
+    assert "server-start" in elisp and "augment--save-notes-now" in elisp and "augment--save-and-quit" in elisp
     assert str((tmp_path / "settings.json").resolve().as_posix()) in elisp
 
     helper_file = ensure_emacs_helper_file(tmp_path / "data", herdr_home=tmp_path)
@@ -164,25 +165,48 @@ def test_windows_emacs_notes_argv(tmp_path: Path) -> None:
 
 
 class FakeEmacsTerminal:
-    def __init__(self, editor: str = "emacs-arm64-11", fail_key: list[str] | None = None, stay_open: bool = False):
+    def __init__(
+        self,
+        editor: str = "emacs-arm64-11",
+        *,
+        pid: int | None = 4242,
+        eval_error: str | None = None,
+        fail_key: list[str] | None = None,
+        stay_open: bool = False,
+    ):
         self.editor: str | None = editor
+        self.pid = pid
+        self.eval_error = eval_error
         self.fail_key = fail_key
         self.stay_open = stay_open
+        self.evals: list[tuple[str, str]] = []
         self.keys: list[list[str]] = []
 
     def __call__(self, argv: list[str]) -> CommandOutput:
         if argv[:2] == ["hc", "get"]:
+            fg: dict[str, object] = {"name": self.editor or "zsh"}
+            if self.editor and self.pid is not None:
+                fg["pid"] = self.pid
             return CommandOutput(
                 0,
                 json.dumps(
                     {
                         "state": "live",
-                        "foreground": {"name": self.editor or "zsh"},
+                        "foreground": fg,
                         "labels": {"augment.editor": "emacs" if self.editor else "shell"},
                     }
                 ),
                 "",
             )
+        if argv and os.path.basename(argv[0]) == "emacsclient":
+            server = argv[argv.index("-s") + 1]
+            expr = argv[argv.index("--eval") + 1]
+            self.evals.append((server, expr))
+            if self.eval_error:
+                return CommandOutput(1, "", self.eval_error)
+            if "save-and-quit" in expr and not self.stay_open:
+                self.editor = None
+            return CommandOutput(0, '"ok"\n', "")
         if argv[:2] == ["hc", "keys"]:
             sent = argv[3:]
             self.keys.append(sent)
@@ -196,15 +220,23 @@ class FakeEmacsTerminal:
         raise AssertionError(argv)
 
 
-def test_emacs_saves_and_quits_cleanly() -> None:
-    term = FakeEmacsTerminal(editor="emacs-arm64-11")
+def test_emacs_saves_and_quits_via_emacsclient_eval() -> None:
+    term = FakeEmacsTerminal(editor="emacs-arm64-11", pid=4242)
+    assert _save_notes_before_switch(["t1"], runner=term, sleep_fn=lambda _: None) == ["t1"]
+    assert term.evals == [("augment-4242", "(augment--save-and-quit)")]
+    assert term.keys == []
+
+
+def test_emacs_falls_back_to_keys_only_when_server_socket_missing() -> None:
+    term = FakeEmacsTerminal(editor="emacs-arm64-11", pid=4242, eval_error="emacsclient: can't find socket")
     assert _save_notes_before_switch(["t1"], runner=term, sleep_fn=lambda _: None) == ["t1"]
     assert term.keys == [["ctrl+g", "ctrl+g"], ["ctrl+x", "ctrl+s"], ["ctrl+x", "ctrl+c"]]
 
 
-def test_flush_notes_in_herdr_saves_emacs_in_place_without_quitting() -> None:
+def test_flush_notes_in_herdr_saves_emacs_in_place_via_emacsclient() -> None:
     from augment.herdr import flush_notes_in_herdr
 
+    evals: list[tuple[str, str]] = []
     sent_keys: list[list[str]] = []
 
     def fake_runner(argv: list[str]) -> CommandOutput:
@@ -217,32 +249,36 @@ def test_flush_notes_in_herdr_saves_emacs_in_place_without_quitting() -> None:
                     {
                         "address": "t1",
                         "state": "live",
-                        "foreground": {"name": "Emacs-arm64-11"},
+                        "foreground": {"name": "Emacs-arm64-11", "pid": 7777},
                         "labels": {"augment.role": "notes", "augment.quest": "q1", "augment.editor": "emacs"},
                     }
                 ),
                 "",
             )
+        if argv and os.path.basename(argv[0]) == "emacsclient":
+            evals.append((argv[argv.index("-s") + 1], argv[argv.index("--eval") + 1]))
+            return CommandOutput(0, '"ok"\n', "")
         if argv[:2] == ["hc", "keys"]:
             sent_keys.append(argv[3:])
             return CommandOutput(0, "", "")
         raise AssertionError(argv)
 
-    # Matching quest flushes with C-g C-g + C-x C-s (no C-x C-c!)
+    # Matching quest flushes via emacsclient --eval without injecting any keystrokes
     assert flush_notes_in_herdr("q1", runner=fake_runner, sleep_fn=lambda _: None) == ["t1"]
-    assert sent_keys == [["ctrl+g", "ctrl+g"], ["ctrl+x", "ctrl+s"]]
+    assert evals == [("augment-7777", "(augment--save-notes-now)")]
+    assert sent_keys == []
 
     # Non-matching quest is untouched
-    sent_keys.clear()
+    evals.clear()
     assert flush_notes_in_herdr("other-quest", runner=fake_runner, sleep_fn=lambda _: None) == []
-    assert sent_keys == []
+    assert evals == []
 
 
 def test_emacs_failed_save_aborts_before_quit() -> None:
-    term = FakeEmacsTerminal(fail_key=["ctrl+x", "ctrl+s"])
-    with pytest.raises(NotesSaveError, match="key send failed"):
+    term = FakeEmacsTerminal(pid=4242, eval_error="*ERROR*: Buffer notes.md is read-only")
+    with pytest.raises(NotesSaveError, match="read-only"):
         _save_notes_before_switch(["t1"], force=True, runner=term, sleep_fn=lambda _: None)
-    assert term.keys == [["ctrl+g", "ctrl+g"], ["ctrl+x", "ctrl+s"]]
+    assert term.keys == []
 
 
 def test_emacs_still_open_aborts_switch() -> None:

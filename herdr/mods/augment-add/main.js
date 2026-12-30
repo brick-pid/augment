@@ -5,19 +5,11 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { exec, home, readTextFile, props, closeOverlay, theme, notify, checking, window } from "herdr";
+import { exec, readTextFile, props, closeOverlay, theme, notify, checking } from "herdr";
 
 function joinPath(dir, name) {
   const sep = dir.includes("\\") ? "\\" : "/";
   return dir.replace(/[\\/]+$/, "") + sep + name;
-}
-
-function defaultSnapshotPath() {
-  const h = home();
-  if (window()?.platform === "windows") {
-    return joinPath(joinPath(joinPath(joinPath(h, "AppData"), "Local"), "augment"), "ui_state.json");
-  }
-  return joinPath(joinPath(joinPath(joinPath(h, ".local"), "share"), "augment"), "ui_state.json");
 }
 
 function findDefaultDomainId(allQuests, currentQuestId) {
@@ -100,13 +92,19 @@ export default class AugmentAdd extends View {
         let data = null;
         try {
           const cachedDir = localStorage.getItem("augment.data_dir");
-          const snapPath = cachedDir ? joinPath(cachedDir, "ui_state.json") : defaultSnapshotPath();
-          const raw = await readTextFile(snapPath);
-          if (raw) data = JSON.parse(raw);
+          if (cachedDir) {
+            const raw = await readTextFile(joinPath(cachedDir, "ui_state.json"));
+            if (raw) data = JSON.parse(raw);
+          }
         } catch {}
         if (!data) {
           const res = await exec("augment", ["_api", "state"]);
-          if (res.code === 0 && res.stdout.trim()) data = JSON.parse(res.stdout);
+          if (res.code === 0 && res.stdout.trim()) {
+            data = JSON.parse(res.stdout);
+            if (data?.augment_home) {
+              try { localStorage.setItem("augment.data_dir", data.augment_home); } catch {}
+            }
+          }
         }
         if (data && !this.closed) {
           const all = data.quests ?? [];

@@ -1,30 +1,27 @@
-"""Cross-platform path resolution and importlib.resources asset loading for Augment."""
+"""Data file paths and importlib.resources asset loading for Augment."""
 
 from __future__ import annotations
 
-import os
-import sys
 from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
 from typing import Iterator
 
+from augment.platform import augment_home, herdr_app_home
 
-def _platform(platform: str | None = None) -> str:
-    return (platform or sys.platform).lower()
-
-
-def augment_home(*, platform: str | None = None) -> Path:
-    """Return Augment runtime data directory for macOS and Windows."""
-    env = os.environ.get("AUGMENT_HOME")
-    if env:
-        return Path(env).expanduser().resolve()
-    plat = _platform(platform)
-    if plat.startswith("win"):
-        local_appdata = os.environ.get("LOCALAPPDATA")
-        base = Path(local_appdata) if local_appdata else (Path.home() / "AppData" / "Local")
-        return (base / "augment").resolve()
-    return (Path.home() / ".local" / "share" / "augment").resolve()
+__all__ = [
+    "augment_home",
+    "bridge_skill_path",
+    "db_path",
+    "herdr_app_home",
+    "herdr_assets_dir",
+    "learning_profile_path",
+    "quest_dir",
+    "quests_root",
+    "read_bridge_skill_text",
+    "read_seed_json_text",
+    "ui_state_path",
+]
 
 
 def db_path(home: Path | None = None) -> Path:
@@ -66,7 +63,6 @@ def read_seed_json_text(seed_path: Path | None = None) -> str:
             raise FileNotFoundError(f"找不到指定的种子课题文件: {seed_path}")
         return seed_path.read_text(encoding="utf-8")
 
-    # Prefer packaged wheel resource via importlib.resources.
     pkg_seed = resources.files("augment").joinpath("_assets", "quests_seed", "seed.json")
     if pkg_seed.is_file():
         return pkg_seed.read_text(encoding="utf-8")
@@ -115,19 +111,3 @@ def herdr_assets_dir(source_root: Path | None = None) -> Iterator[Path]:
             return
 
     raise FileNotFoundError("内置 Herdr 扩展资源缺失，请重新安装 augment。")
-
-
-def herdr_app_home(*, platform: str | None = None) -> Path:
-    """Return Herdr desktop app configuration directory for macOS and Windows."""
-    env = os.environ.get("HERDR_APP_HOME")
-    if env:
-        return Path(env).expanduser().resolve()
-    plat = _platform(platform)
-    if plat.startswith("win"):
-        appdata = os.environ.get("APPDATA")
-        roaming = (Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")) / "herdr-app"
-        dot_config = Path.home() / ".config" / "herdr-app"
-        if dot_config.exists() and not roaming.exists():
-            return dot_config.resolve()
-        return roaming.resolve()
-    return (Path.home() / ".config" / "herdr-app").resolve()

@@ -1,4 +1,9 @@
-"""Pydantic domain models and centralized Quest state transition table."""
+"""Pydantic domain models and centralized Quest state machine.
+
+Only three statuses are persisted in SQLite (`todo`, `active`, `done`).
+`split` (has children, not all done) and `ready` (all children done, parent not yet merged)
+are derived on read via `compute_effective_status`.
+"""
 
 from __future__ import annotations
 
@@ -36,32 +41,49 @@ class QuestKind(StrEnum):
 class QuestStatus(StrEnum):
     TODO = "todo"
     ACTIVE = "active"
-    SPLIT = "split"
-    READY = "ready"
+    SPLIT = "split"  # Derived: stored != done and has incomplete children
+    READY = "ready"  # Derived: stored != done and all children are done
     DONE = "done"
 
 
-# Single source of truth for all legal Quest status transitions.
-# Transitions into READY are system-computed only (`allow_system_ready=True`).
+STORED_STATUSES: frozenset[QuestStatus] = frozenset(
+    {QuestStatus.TODO, QuestStatus.ACTIVE, QuestStatus.DONE}
+)
+
+# Legal transitions between persisted statuses (`todo`, `active`, `done`).
 ALLOWED_TRANSITIONS: dict[QuestStatus, frozenset[QuestStatus]] = {
-    QuestStatus.TODO: frozenset({QuestStatus.ACTIVE, QuestStatus.SPLIT}),
-    QuestStatus.ACTIVE: frozenset({QuestStatus.SPLIT, QuestStatus.DONE}),
-    QuestStatus.SPLIT: frozenset({QuestStatus.READY}),
-    QuestStatus.READY: frozenset({QuestStatus.DONE, QuestStatus.SPLIT}),
-    QuestStatus.DONE: frozenset({QuestStatus.ACTIVE, QuestStatus.SPLIT}),
+    QuestStatus.TODO: frozenset({QuestStatus.ACTIVE}),
+    QuestStatus.ACTIVE: frozenset({QuestStatus.DONE}),
+    QuestStatus.DONE: frozenset({QuestStatus.ACTIVE}),
 }
+
+
+def compute_effective_status(
+    stored: QuestStatus,
+    *,
+    children_total: int = 0,
+    children_done: int = 0,
+) -> QuestStatus:
+    """Compute effective QuestStatus from persisted status (`todo`/`active`/`done`) and child counts."""
+    if stored == QuestStatus.DONE:
+        return QuestStatus.DONE
+    if children_total > 0:
+        return QuestStatus.READY if children_done == children_total else QuestStatus.SPLIT
+    return stored
 
 
 def validate_transition(
     current: QuestStatus,
     target: QuestStatus,
     *,
-    allow_system_ready: bool = False,
+    is_ready_parent: bool = False,
 ) -> QuestStatus:
-    """Validate a quest status transition against the central transition table."""
-    if target == QuestStatus.READY and not allow_system_ready:
-        raise ValueError("状态 ready 由系统在子题全部通关时自动计算，不能手动设置。")
+    """Validate a persisted quest status transition against the central transition table."""
+    if target not in STORED_STATUSES:
+        raise ValueError(f"状态 {target.value} 由子节点实时派生，不能直接写入存储层。")
     if current == target:
+        return target
+    if is_ready_parent and target == QuestStatus.DONE:
         return target
     allowed = ALLOWED_TRANSITIONS.get(current, frozenset())
     if target not in allowed:
@@ -152,7 +174,6 @@ class UiQuestNode(BaseModel):
     heptabase_card_id: str | None = None
     heptabase_whiteboard_id: str | None = None
     quest_dir: str
-    quest_path: str
     notes_path: str
     lab_dir: str
     updated_at: str

@@ -60,9 +60,9 @@ uv run pytest -v
 ## 核心特性
 
 ### 1. 场景驱动的苏格拉底对话 + 自然对话一键收尾
-- **带 Case 的循循善诱**：Agent 启动前自动阅读课题的 `notes.md` 与参考资料，探讨新观点时优先用**具体场景、真实 case 或反例 + 1 个聚焦问题**引导推导（不纯抛抽象反问、不急着剧透结论）；当你主动要求查资料、讲概念或写代码时则直接给出清晰回答。
-- **按课题绑定并恢复会话**：每个课题独立绑定 Coach CLI 会话 ID（`agy` 自动捕获并 `--resume <id>`，`claude`/`pi`/`gemini`/`codex` 均支持恢复）。学完跳到下一题后，以后双击历史课题会无缝回到原来的对话接着聊；如需全新对话，点左下角「新开」或传 `--new-session`。
-- **说一句「学会了，提炼总结」自动收尾（极简无多余按钮）**：聊透核心**动机（Motivation）**与**实现机制（Mechanism）**后，直接在右侧对 Agent 说「学会了，提炼总结」，Agent 会调用单一原子接口 `augment _coach finish <id>` 一次性完成：
+- **带 Case 的循循善诱**：工作区只维护一份静态共享的 `quests/AGENTS.md`，Coach 开场时按需执行 `augment _api get <id>` 拉取实时上下文并阅读 `notes.md`，优先用**具体场景、真实 case 或反例 + 1 个聚焦问题**引导推导（不纯抛抽象反问、不急着剧透结论）；当你主动要求查资料、讲概念或写代码时则直接给出清晰回答。
+- **按课题绑定并恢复会话**：每个课题独立绑定 Coach CLI 会话 ID（`agy` 自动捕获并校验标题前缀匹配开场白后 `--resume <id>`，`claude`/`pi` 直接预分配 `--session-id <uuid>`，`gemini`/`codex` 亦支持恢复）。学完跳到下一题后，以后双击历史课题会无缝回到原来的对话接着聊；如需全新对话，点左下角「新开」或传 `--new-session`。
+- **说一句「学会了，提炼总结」自动收尾（极简无多余按钮）**：聊透核心**动机（Motivation）**与**实现机制（Mechanism）**后，直接在右侧对 Agent 说「学会了，提炼总结」，Agent 会调用单一原子接口 `augment _api finish <id>` 一次性完成：
   1. 以 `<!-- augment:summary:start/end -->` 标记区幂等写入/更新 `notes.md` 总结（**完整保留你手写的笔记内容**，中栏编辑器自动热重载）；
   2. 提炼 1–2 张核心复习卡片（思想卡 `idea` / 结构卡 `structure`，质量门禁严格 1 个问号、答案 ≤ 120 字）存入本地 FSRS 复习库；
   3. 标记本节 `✓ 已通关` 并实时刷新 Herdr 左栏与 `learning_profile.md`；
@@ -70,10 +70,10 @@ uv run pytest -v
 
 ### 2. 黑白双主题与多编辑器原生支持
 - **黑白双主题一键切换**：内置 `augment-light`（护眼暖白纸底 `#fafaf7` + 墨黑字）与 `augment-dark`（深邃黑曜石底 `#121316` + 柔白字）两套 Herdr 主题，同步调校了终端 16 色 ANSI 调色板与中栏 Emacs 配色。点击左栏顶部 **`☀` / `☾`** 图标（或运行 `augment _api theme light|dark|toggle`）即可实时切换，已打开的 Emacs 笔记窗格无需重启即可原位换色。
-- **中栏编辑器自由切换与安全保存**：
-  - 支持 `augment study --editor emacs`（记住偏好，传 `auto` 恢复默认自动探测 `micro → nvim → vim → nano → vi`），也支持 `AUGMENT_EDITOR` / `$EDITOR` / `$VISUAL`。
-  - **Emacs 一等支持**：终端 `-nw` 模式自动加载 `emacs-augment.el`，启用 `gfm-mode` Markdown 渲染（未装 `markdown-mode` 时自动回退内置零依赖高亮）、**停笔 1 秒及失焦自动保存**（`auto-save-visited-mode`）、1 秒 `global-auto-revert-mode` 热重载（收到 Coach 总结时自动滚屏定位到 `## 提炼总结`）、随 Herdr 实时同步 `modus-operandi`/`modus-vivendi` + 透明底色；切题时自动 `C-g C-g → C-x C-s → C-x C-c` 安全保存退出。
-  - **micro / Vim / Neovim 一等支持**：`micro` 启用 `-softwrap true -reload auto` 与 `Ctrl-S → Ctrl-Q` 自动保存；`vim`/`nvim` 启用 `autoread` + `checktime` 与 `Esc Esc → ZZ` 自动保存。遇到未识别编辑器会弹窗确认，保存失败立即中止切题防丢稿。
+- **中栏编辑器（Emacs 首选）与安全保存**：
+  - 默认优先自动探测 **`emacs`**（次选 `micro → nvim → vim → nano → vi`），也可通过 `augment study --editor emacs` 固定偏好（传 `auto` 恢复自动探测），或设置 `AUGMENT_EDITOR` / `$EDITOR` / `$VISUAL`。
+  - **Emacs 一等支持**：终端 `-nw` 模式自动加载 `emacs-augment.el` 并启动独立命名 Server（`augment-<pid>`），启用 `gfm-mode` Markdown 渲染（未装 `markdown-mode` 时自动回退内置零依赖高亮）、**停笔 1 秒及失焦自动保存**（`auto-save-visited-mode`）、1 秒 `global-auto-revert-mode` 热重载（收到 Coach 总结时自动滚屏定位到 `## 提炼总结`）；收尾落盘、切题保存退出与黑白主题切换均优先通过明确的 **`emacsclient -s augment-<pid> --eval`** 接口执行（零按键注入，跨平台同步 `modus-operandi`/`modus-vivendi`）。
+  - **micro / Vim / Neovim 基础支持**：保留开箱可用的软换行/自动重载与基本切题保存；遇到未识别编辑器会弹窗确认，保存失败立即中止切题防丢稿。
 - **单工作区 & 稳定 50/50 分屏**：全局只维护一个 `Study` Tab（切题不关 Tab）与最多一个存活的 Coach 进程；切题时先清理旧窗格再居中二分，保证每次打开都是整洁的 **50% 笔记 | 50% 对话**，中栏标题自动带树序号（如 `1.1 课题标题`）。
 
 ### 3. 五态学习闭环、AI 父节点推荐与 FSRS 回炉
@@ -93,7 +93,7 @@ flowchart TD
   - **思想卡 (`idea`)** 记结论与直觉 — 例：*问：IB 目标 $\min I(X;T) - \beta I(T;Y)$ 中，$\beta$ 增大时 $T$ 更偏向什么？答：保留更多关于 $Y$ 的信息，压缩变弱。*
   - **结构卡 (`structure`)** 记拆法与合法 — 例：*问：Agent 的长期记忆可以拆成哪几块？如何合并？答：写入、组织、读取、维护；读取场景决定写入和组织方式。*
 
-- **AI 智能父节点推荐（可选）**：在 `augment-add` 弹窗或 `augment add "问题..."` 中自动推荐最匹配的 1–3 个父节点与标题（默认 `gemini-4-helium`，可用 `AUGMENT_GEMINI_MODEL=neon` 切至 `gemini-4-neon`）。将单行 Google API Key 放在 `~/.local/share/augment/.key`（Windows：`%LOCALAPPDATA%\augment\.key`）或设置 `GEMINI_API_KEY` / `GOOGLE_API_KEY` 即可开启；无 Key 或离线自动回退本地关键词匹配。
+- **AI 智能父节点推荐（免单独 API Key）**：在 `augment-add` 弹窗或 `augment add "问题..."` 中直接调用当前 Coach CLI 的结构化单次输出（如 `agy --output-format json --json-schema` / `claude -p --json-schema`），复用已有登录态推荐 1–3 个最匹配的父节点与标题；离线或 CLI 不可用时自动回退本地关键词匹配。
 - **FSRS 间隔复习与回炉联动**：连续两次评「重来」的卡片会自动给对应课题挂上「回炉」标记，下次进入该课题时 Agent 优先结合反例带你重新理清薄弱点。
 - **零空闲轮询**：左栏直接通过 `readTextFile` + `watchFolder` 增量读取 `ui_state.json`，空闲时每分钟 CLI 启动次数为 `0`。
 
@@ -104,13 +104,13 @@ flowchart TD
 - **macOS**：`~/.local/share/augment/`（`SKILL.md` + `learning_profile.md`）
 - **Windows**：`%LOCALAPPDATA%\augment\`（`SKILL.md` + `learning_profile.md`）
 
-外部 Agent 既能低成本读取你的学习前沿并结合日常上下文推荐不重复的高价值问题，也能调用 5 个正交原子命令安全操作学习树与收尾（实时反映到 Herdr 左栏）：
+外部 Agent 既能低成本读取你的学习前沿并结合日常上下文推荐不重复的高价值问题，也能调用统一的 `augment _api` 内部接口安全操作学习树与收尾（所有写入经 `unit_of_work` 统一提交并实时反映到 Herdr 左栏，命令参考由 Typer 注册表自动同步生成至 `AGENTS.md`、`learning_profile.md` 与 `SKILL.md`）：
 
-- `augment _api get [id]` — 查看整棵学习树或单节点详情
+- `augment _api get [id]` — 查看整棵学习树或单节点完整上下文
 - `augment _api create` — 新建长期目标、能力域或具体课题
 - `augment _api update <id>` — 修改标题/问题/参考资料/顺序或安全换父节点（防环校验）
 - `augment _api delete <id> [--recursive]` — 删除节点（保留磁盘上的 `notes.md` 手写笔记）
-- `augment _coach finish <id>` — 原子写入 `notes.md` 总结 + 建 FSRS 卡片 + 标记通关 + 返回 Heptabase 同步载荷
+- `augment _api split <id>` / `merge <id>` / `finish <id>` / `link-heptabase <id>` — 拆题、合并、一键收尾（写总结 + 建卡 + 标记通关 + 返回 Heptabase 载荷）与绑定 Heptabase 卡片
 
 ## 课题树键盘操作
 

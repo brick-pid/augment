@@ -5,11 +5,11 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
-  exec, home, nextCommand, readTextFile, run, terminals,
+  exec, nextCommand, readTextFile, run, terminals,
   theme, watchFolder, checking, window, notify,
 } from "herdr";
 import {
-  FILTERS, INSTALL_CMD, STATUS_LIST, batchTouchesSnapshot, defaultDataDir,
+  FILTERS, INSTALL_CMD, STATUS_LIST, batchTouchesSnapshot,
   isCoachWorking, isGroupNode, isMissingCliError, joinPath, pickSelectedId,
   readStorage, readStorageJson, statusMeta, toneColor, tryParseJson,
   unfoldAncestors, visibleQuests, writeStorage,
@@ -54,14 +54,14 @@ export default class AugmentMap extends View {
     });
   }
 
-  resolveDataDir() { return this.dataDir || defaultDataDir(home(), window()?.platform); }
-  snapshotPath() { return joinPath(this.resolveDataDir(), "ui_state.json"); }
+  resolveDataDir() { return this.dataDir; }
+  snapshotPath() { return this.dataDir ? joinPath(this.dataDir, "ui_state.json") : null; }
   isBusy() { return Boolean(this.switchingId); }
   currentRows() { return visibleQuests(this.state?.quests ?? [], this.filter, this.collapsed); }
 
   bootstrap(cx) {
     cx.spawn(async (cx) => {
-      if (await this.readSnapshot(cx)) this.ensureWatch(this.resolveDataDir(), cx);
+      if (this.dataDir && (await this.readSnapshot(cx))) this.ensureWatch(this.dataDir, cx);
       else await this.initViaCliOnce(cx);
     });
   }
@@ -86,8 +86,10 @@ export default class AugmentMap extends View {
   }
 
   async readSnapshot(cx) {
+    const path = this.snapshotPath();
+    if (!path) return false;
     try {
-      const raw = await readTextFile(this.snapshotPath());
+      const raw = await readTextFile(path);
       if (!raw) return false;
       if (raw === this.lastSnapshotRaw) return true;
       const parsed = JSON.parse(raw);
@@ -168,7 +170,7 @@ export default class AugmentMap extends View {
   manualRefresh(cx) {
     cx.spawn(async (cx) => {
       this.lastSnapshotRaw = null;
-      if (await this.readSnapshot(cx)) this.ensureWatch(this.resolveDataDir(), cx);
+      if (this.dataDir && (await this.readSnapshot(cx))) this.ensureWatch(this.dataDir, cx);
       else await this.initViaCliOnce(cx);
     });
   }

@@ -37,51 +37,31 @@ def test_cross_platform_paths(tmp_path: Path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("agent", "expected_flag"),
+    ("agent", "expected_new_argv", "expected_resume_flag"),
     [
-        ("agy", "-i"),
-        ("gemini", "-i"),
-        ("claude", ""),
-        ("codex", "--no-daemon"),
-        ("pi", ""),
+        ("agy", ["agy"], "--resume"),
+        ("gemini", ["gemini"], "--resume"),
+        ("claude", ["claude"], "--resume"),
+        ("codex", ["codex", "--no-daemon"], "resume"),
+        ("pi", ["pi"], "--session"),
     ],
 )
-def test_coach_command_table_macos_and_windows(tmp_path: Path, agent: str, expected_flag: str) -> None:
+def test_coach_direct_argv_without_shell_wrapping(
+    agent: str,
+    expected_new_argv: list[str],
+    expected_resume_flag: str,
+) -> None:
     assert agent in SUPPORTED_AGENTS
-    with AugmentDB(home=tmp_path) as db:
-        q = db.create_quest(
-            title="It's a test",
-            question="Why does Alice's model converge?",
-        )
+    assert build_coach_argv(agent) == expected_new_argv
 
-        # Windows PowerShell Coach command
-        win_coach = build_coach_argv(db, q, agent=agent, platform="win32")
-        assert win_coach[0] in {"pwsh", "powershell"}
-        assert win_coach[1:3] == ["-NoExit", "-Command"]
-        assert f"& {agent} " in win_coach[3]
-        if expected_flag:
-            assert f" {expected_flag} " in win_coach[3]
-        # Single quote in question is doubled for PowerShell safety
-        assert "Alice''s" in win_coach[3]
+    # Claude & Pi accept pre-generated UUID via --session-id
+    sid = "ea6e902c-8f9c-4c63-8897-b41879a00c6d"
+    if agent in {"claude", "pi"}:
+        assert build_coach_argv(agent, new_session_id=sid) == [agent, "--session-id", sid]
 
-        # macOS POSIX Coach command
-        mac_coach = build_coach_argv(db, q, agent=agent, platform="darwin")
-        assert mac_coach[1] == "-lc"
-        assert agent in mac_coach[2]
-        if expected_flag:
-            assert f" {expected_flag} " in mac_coach[2]
-
-        # Resumed Coach command on both platforms
-        sid = "ea6e902c-8f9c-4c63-8897-b41879a00c6d"
-        win_resume = build_coach_argv(db, q, agent=agent, platform="win32", resume_session_id=sid)
-        mac_resume = build_coach_argv(db, q, agent=agent, platform="darwin", resume_session_id=sid)
-        assert sid in win_resume[3] and sid in mac_resume[2]
-        if agent == "pi":
-            assert "--session" in win_resume[3] and "--session" in mac_resume[2]
-        elif agent == "codex":
-            assert "resume " in win_resume[3] and "resume " in mac_resume[2]
-        else:
-            assert "--resume" in win_resume[3] and "--resume" in mac_resume[2]
+    # Resumed Coach command uses direct argv (identical on macOS & Windows)
+    resumed = build_coach_argv(agent, resume_session_id=sid)
+    assert resumed == [agent, expected_resume_flag, sid]
 
 
 def test_notes_command_editor_tracking_macos_and_windows(tmp_path: Path) -> None:
@@ -95,11 +75,11 @@ def test_notes_command_editor_tracking_macos_and_windows(tmp_path: Path) -> None
         assert "notes.md" in win_notes[3]
         assert "augment.editor=" in win_notes[3]
 
-        # macOS notes command
+        # macOS notes command (Emacs preferred first, then micro/nvim/vim/nano/vi)
         mac_notes = build_notes_argv(q, tmp_path, platform="darwin")
         assert mac_notes[1] == "-lc"
-        assert "micro nvim vim nano vi" in mac_notes[2]
-        assert "'micro','nvim','vim','nano','vi'" in win_notes[3]
+        assert "emacs micro nvim vim nano vi" in mac_notes[2]
+        assert "'emacs','micro','nvim','vim','nano','vi'" in win_notes[3]
         assert "eval \"$ed -softwrap true -reload auto notes.md\"" in mac_notes[2]
         assert "@('-softwrap', 'true', '-reload', 'auto')" in win_notes[3]
         assert "augment.editor=" in mac_notes[2]

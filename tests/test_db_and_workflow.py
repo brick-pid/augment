@@ -11,8 +11,9 @@ import pytest
 from augment import workflow
 from augment.coach import build_opening_prompt, render_coach_instructions
 from augment.db import AugmentDB
-from augment.models import CardType, QuestKind, QuestStatus, validate_transition
+from augment.models import CardType, QuestKind, QuestStatus, compute_effective_status, validate_transition
 from augment.paths import ui_state_path
+from augment.projections import build_ui_state
 from augment.workspace import ensure_quest_workspace, ensure_seeded
 
 
@@ -70,23 +71,25 @@ def test_slug_id_generation(tmp_path: Path) -> None:
 
 
 def test_state_transition_table_legal_and_illegal() -> None:
-    # Legal transitions (5-state machine: todo, active, split, ready, done)
+    # Stored transitions only allow todo <-> active <-> done (plus ready parent -> done on merge)
     assert validate_transition(QuestStatus.TODO, QuestStatus.ACTIVE) == QuestStatus.ACTIVE
     assert validate_transition(QuestStatus.ACTIVE, QuestStatus.DONE) == QuestStatus.DONE
-    assert validate_transition(QuestStatus.ACTIVE, QuestStatus.SPLIT) == QuestStatus.SPLIT
-    assert validate_transition(QuestStatus.SPLIT, QuestStatus.READY, allow_system_ready=True) == QuestStatus.READY
-    assert validate_transition(QuestStatus.READY, QuestStatus.DONE) == QuestStatus.DONE
     assert validate_transition(QuestStatus.DONE, QuestStatus.ACTIVE) == QuestStatus.ACTIVE
+    assert validate_transition(QuestStatus.TODO, QuestStatus.DONE, is_ready_parent=True) == QuestStatus.DONE
 
-    # Illegal transitions
-    with pytest.raises(ValueError, match="ready"):
-        validate_transition(QuestStatus.SPLIT, QuestStatus.READY, allow_system_ready=False)
+    # Derived statuses cannot be persisted directly
+    with pytest.raises(ValueError, match="派生"):
+        validate_transition(QuestStatus.ACTIVE, QuestStatus.SPLIT)
+    with pytest.raises(ValueError, match="派生"):
+        validate_transition(QuestStatus.ACTIVE, QuestStatus.READY)
     with pytest.raises(ValueError, match="不允许"):
         validate_transition(QuestStatus.TODO, QuestStatus.DONE)
-    with pytest.raises(ValueError, match="不允许"):
-        validate_transition(QuestStatus.TODO, QuestStatus.READY, allow_system_ready=True)
-    with pytest.raises(ValueError, match="不允许"):
-        validate_transition(QuestStatus.SPLIT, QuestStatus.DONE)
+
+    # Derived effective status computation
+    assert compute_effective_status(QuestStatus.TODO, children_total=0, children_done=0) == QuestStatus.TODO
+    assert compute_effective_status(QuestStatus.TODO, children_total=2, children_done=1) == QuestStatus.SPLIT
+    assert compute_effective_status(QuestStatus.TODO, children_total=2, children_done=2) == QuestStatus.READY
+    assert compute_effective_status(QuestStatus.DONE, children_total=2, children_done=2) == QuestStatus.DONE
 
 
 def test_workflow_constraints_split_finish_merge(tmp_path: Path) -> None:
@@ -189,11 +192,11 @@ def test_card_quality_gate_rework_and_study_duration(tmp_path: Path) -> None:
         # Two consecutive Again ratings trigger needs_rework
         c_after_1, _ = workflow.review_card(db, card.id, 1, now=t0)
         assert c_after_1.consecutive_again == 1
-        assert db.build_ui_state(now=t0).stats.rework_quests == 0
+        assert build_ui_state(db, now=t0).stats.rework_quests == 0
 
         c_after_2, _ = workflow.review_card(db, card.id, 1, now=t0 + timedelta(minutes=2))
         assert c_after_2.consecutive_again == 2
-        state = db.build_ui_state(now=t0 + timedelta(minutes=2))
+        state = build_ui_state(db, now=t0 + timedelta(minutes=2))
         rlm_node = next(n for n in state.quests if n.id == "rlm-memory-read")
         assert rlm_node.needs_rework is True
 
@@ -205,39 +208,42 @@ def test_card_quality_gate_rework_and_study_duration(tmp_path: Path) -> None:
         c_after_3, _ = workflow.review_card(db, card.id, 3, now=t0 + timedelta(minutes=5))
         assert c_after_3.consecutive_again == 0
 
-        # Study duration >= 30 min triggers split nudge in Coach instructions & opening prompt
+        # Study duration >= 30 min triggers split nudge in opening prompt
         workflow.prepare_study(db, "dreaming-conflict", now=t0 + timedelta(minutes=35))
         rlm_flushed = db.get_quest("rlm-memory-read")
         assert rlm_flushed is not None
         assert rlm_flushed.study_seconds >= 35 * 60
-        instructions = render_coach_instructions(db, rlm_flushed)
-        assert "35 分钟" in instructions and "拆" in instructions
         opening_30 = build_opening_prompt(db, rlm_flushed)
         assert "35 分钟" in opening_30 and "拆" in opening_30
 
-        # Workspace quest.md includes refs
+        # Workspace creates notes.md (with refs) and lab/, without quest.md or per-quest AGENTS.md
         qdir = ensure_quest_workspace(db, "rlm-memory-read")
-        assert "Recursive Language Models" in (qdir / "quest.md").read_text(encoding="utf-8")
+        assert "Recursive Language Models" in (qdir / "notes.md").read_text(encoding="utf-8")
+        assert not (qdir / "quest.md").exists()
+        assert not (qdir / "AGENTS.md").exists()
 
 
-def test_coach_instructions_enforce_confirm_and_readonly_notes(tmp_path: Path) -> None:
-    from augment.coach import build_coach_argv
+def test_coach_instructions_are_static_shared_and_pull_dynamic_context(tmp_path: Path) -> None:
+    from augment.coach import build_coach_argv, ensure_shared_coach_instructions
+    from augment.paths import quests_root
 
     with AugmentDB(home=tmp_path) as db:
         ensure_seeded(db)
         q = db.get_quest("self-alias-resolution")
         assert q is not None
-        instructions = render_coach_instructions(db, q)
-        assert "augment _coach" in instructions
+        shared = ensure_shared_coach_instructions(tmp_path, agent="agy")
+        assert shared == quests_root(tmp_path) / "AGENTS.md"
+        instructions = render_coach_instructions()
+        assert "augment _api get" in instructions
         assert "确认" in instructions
         assert "notes.md" in instructions and "保留用户已手写的内容" in instructions
-        assert "augment _coach finish" in instructions
+        assert "finish" in instructions
         assert "具体场景、真实 case、反例" in instructions
         assert "苏格拉底式引导" in instructions
-        assert "不要纯抛抽象问题" in build_opening_prompt(db, q)
-        # Auto mode preserved on default agy launch
-        argv = build_coach_argv(db, q, agent="agy", platform="darwin")
-        assert "agy" in argv[2] and "-i" in argv[2]
+        opening = build_opening_prompt(db, q)
+        assert f"augment _api get {q.id}" in opening
+        assert "不要纯抛抽象问题" in opening
+        assert build_coach_argv("agy") == ["agy"]
 
 
 def test_heptabase_card_binding_and_coach_sync_instructions(tmp_path: Path) -> None:
@@ -247,33 +253,26 @@ def test_heptabase_card_binding_and_coach_sync_instructions(tmp_path: Path) -> N
         assert q is not None
         assert q.heptabase_card_id is None
 
-        # Before linking: instructions describe create_object + place_whiteboard_objects + link-heptabase
-        instr_before = render_coach_instructions(db, q)
-        assert "heptabase-mcp" in instr_before
-        assert "read_space_instructions" in instr_before
-        assert "create_object" in instr_before
-        assert "place_whiteboard_objects" in instr_before
-        assert "link-heptabase self-alias-resolution" in instr_before
-        assert "尚未同步" in instr_before
+        # Static instructions cover both initial create+place+link and in-place update
+        instr = render_coach_instructions()
+        assert "heptabase-mcp" in instr
+        assert "read_space_instructions" in instr
+        assert "create_object" in instr
+        assert "place_whiteboard_objects" in instr
+        assert "link-heptabase" in instr
+        assert "edit_note_card_content" in instr
 
-        # Link Heptabase card + whiteboard
+        # Link Heptabase card + whiteboard persists in DB & UiState
         card_uuid = "11111111-2222-4333-8444-555555555555"
         wb_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-        linked = db.set_quest_heptabase(q.id, card_uuid, whiteboard_id=wb_uuid)
+        linked = workflow.link_heptabase(db, q.id, card_uuid, whiteboard_id=wb_uuid)
         assert linked.heptabase_card_id == card_uuid
         assert linked.heptabase_whiteboard_id == wb_uuid
 
-        # Persists in ui_state.json, quest.md, and Coach instructions
-        ui = db.build_ui_state()
+        ui = build_ui_state(db)
         node = next(n for n in ui.quests if n.id == q.id)
         assert node.heptabase_card_id == card_uuid
         assert node.heptabase_whiteboard_id == wb_uuid
-
-        qdir = ensure_quest_workspace(db, q.id)
-        assert card_uuid in (qdir / "quest.md").read_text(encoding="utf-8")
-        instr_after = render_coach_instructions(db, linked)
-        assert card_uuid in instr_after
-        assert "edit_note_card_content" in instr_after
 
 
 def test_learning_profile_auto_sync_for_personal_agents(tmp_path: Path) -> None:
@@ -322,17 +321,20 @@ def test_learning_profile_auto_sync_for_personal_agents(tmp_path: Path) -> None:
 
 
 def test_migration_todo_with_children_to_split_and_study_rejects_groups(tmp_path: Path) -> None:
-    # Seed DB, then simulate pre-v1 DB (user_version=0) with legacy `todo` parents and `parked` quest
+    # Seed DB, then simulate pre-v2 DB (user_version=0) with legacy `split`/`ready`/`parked` rows
     with AugmentDB(home=tmp_path) as db:
         ensure_seeded(db)
-        db.conn.execute("UPDATE quests SET status = 'todo' WHERE id IN ('root', 'agent-loop')")
+        db.conn.execute("UPDATE quests SET status = 'split' WHERE id IN ('root', 'agent-loop')")
         db.conn.execute("UPDATE quests SET status = 'parked' WHERE id = 'dreaming-conflict'")
         db.conn.execute("PRAGMA user_version = 0")
         db.conn.commit()
 
-    # Re-opening DB triggers versioned migration (0 -> 1): parents -> split, parked -> active
+    # Re-opening DB triggers versioned migration (0 -> 2): parked -> active, split/ready -> todo (derived on read!)
     with AugmentDB(home=tmp_path) as db:
-        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        stored = {r["status"] for r in db.conn.execute("SELECT DISTINCT status FROM quests").fetchall()}
+        assert stored <= {"todo", "active", "done"}
+        # Derived statuses still read back as SPLIT for parents with incomplete children
         assert db.get_quest("root").status == QuestStatus.SPLIT  # type: ignore[union-attr]
         assert db.get_quest("agent-loop").status == QuestStatus.SPLIT  # type: ignore[union-attr]
         assert db.get_quest("dreaming-conflict").status == QuestStatus.ACTIVE  # type: ignore[union-attr]
@@ -346,3 +348,21 @@ def test_migration_todo_with_children_to_split_and_study_rejects_groups(tmp_path
         with pytest.raises(ValueError, match="能力域") as exc_dom:
             workflow.prepare_study(db, "agent-loop")
         assert "codex-code-agent" in str(exc_dom.value)
+
+
+def test_unit_of_work_rolls_back_on_error_and_syncs_once_on_commit(tmp_path: Path) -> None:
+    commits: list[set[str]] = []
+    with AugmentDB(home=tmp_path, on_commit=lambda _db, touched, _now: commits.append(touched)) as db:
+        with pytest.raises(RuntimeError, match="boom"):
+            with db.unit_of_work() as uow:
+                db.create_quest(title="Rolled Back", question="Should not persist", quest_id="rb-1")
+                uow.touch("rb-1")
+                raise RuntimeError("boom")
+        assert db.get_quest("rb-1") is None
+        assert commits == []
+
+        with db.unit_of_work() as uow:
+            db.create_quest(title="Committed", question="Should persist", quest_id="ok-1")
+            uow.touch("ok-1")
+        assert db.get_quest("ok-1") is not None
+        assert commits == [{"ok-1"}]

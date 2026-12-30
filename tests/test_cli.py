@@ -22,9 +22,20 @@ def test_cli_visible_commands_strictly_four() -> None:
     assert "_api" not in res.output
 
 
-def test_cli_coach_status_removed() -> None:
-    res = runner.invoke(app, ["_coach", "status", "root", "--status", "done"])
+def test_cli_coach_namespace_removed() -> None:
+    res = runner.invoke(app, ["_coach", "finish", "root"])
     assert res.exit_code != 0
+
+
+def test_cli_auto_generated_command_docs_from_typer_registry() -> None:
+    from augment.cli_docs import render_api_command_docs
+
+    docs = render_api_command_docs()
+    for cmd in ("augment _api get", "augment _api create", "augment _api update", "augment _api delete",
+                "augment _api split", "augment _api merge", "augment _api finish", "augment _api link-heptabase",
+                "augment _api rate"):
+        assert cmd in docs
+    assert "_coach" not in docs
 
 
 def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
@@ -55,18 +66,19 @@ def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     assert qid == "rrf-smoothing-k"
     assert added["parent_id"] == "memory-rag"
 
-    # 3. Study (--no-herdr) -> active & AGENTS.md + notes.md
+    # 3. Study (--no-herdr) -> active & shared quests/AGENTS.md + per-quest notes.md (no per-quest AGENTS.md)
     res = runner.invoke(app, ["study", qid, "--no-herdr", "--json"])
     assert res.exit_code == 0, res.output
     assert json.loads(res.output)["status"] == "active"
-    assert (tmp_path / "quests" / qid / "AGENTS.md").exists()
+    assert (tmp_path / "quests" / "AGENTS.md").exists()
+    assert not (tmp_path / "quests" / qid / "AGENTS.md").exists()
     assert (tmp_path / "quests" / qid / "notes.md").exists()
 
-    # 4. Coach split into 2 subquests
+    # 4. Split into 2 subquests via unified `_api split`
     res = runner.invoke(
         app,
         [
-            "_coach",
+            "_api",
             "split",
             qid,
             "--sub",
@@ -81,21 +93,21 @@ def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     sub1, sub2 = split_data["children"][0]["id"], split_data["children"][1]["id"]
 
     # Attempting to finish parent with children must fail
-    bad_finish = runner.invoke(app, ["_coach", "finish", qid, "--conclusion", "bypass"])
+    bad_finish = runner.invoke(app, ["_api", "finish", qid, "--conclusion", "bypass"])
     assert bad_finish.exit_code != 0
 
     # Study and finish both children (with card quality gate check + valid card) -> parent becomes ready
     assert runner.invoke(app, ["study", sub1, "--no-herdr", "--json"]).exit_code == 0
     bad_card = runner.invoke(
         app,
-        ["_coach", "finish", sub1, "--conclusion", "k 越大头部比值越接近 1。", "--card", "idea::无问号卡片::短答"],
+        ["_api", "finish", sub1, "--conclusion", "k 越大头部比值越接近 1。", "--card", "idea::无问号卡片::短答"],
     )
     assert bad_card.exit_code != 0
 
     res_f1 = runner.invoke(
         app,
         [
-            "_coach",
+            "_api",
             "finish",
             sub1,
             "--conclusion",
@@ -108,14 +120,14 @@ def test_cli_end_to_end_without_herdr(tmp_path: Path, monkeypatch) -> None:
     cid = json.loads(res_f1.output)["cards_created"][0]["id"]
 
     assert runner.invoke(app, ["study", sub2, "--no-herdr", "--json"]).exit_code == 0
-    res_p2 = runner.invoke(app, ["_coach", "finish", sub2, "--conclusion", "压平头部后多路共识更容易胜出。"])
+    res_p2 = runner.invoke(app, ["_api", "finish", sub2, "--conclusion", "压平头部后多路共识更容易胜出。"])
     assert res_p2.exit_code == 0, res_p2.output
     assert json.loads(res_p2.output)["parent"]["status"] == "ready"
 
     # Merge parent with synthesis
     res_merge = runner.invoke(
         app,
-        ["_coach", "merge", qid, "--synthesis", "k 控制头部陡峭度：k 增大压平高排名差距，更偏好跨路共识而非单路置顶。"],
+        ["_api", "merge", qid, "--synthesis", "k 控制头部陡峭度：k 增大压平高排名差距，更偏好跨路共识而非单路置顶。"],
     )
     assert res_merge.exit_code == 0
     assert json.loads(res_merge.output)["quest"]["status"] == "done"
@@ -242,7 +254,7 @@ def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_p
     bad = runner.invoke(
         app,
         [
-            "_coach",
+            "_api",
             "finish",
             "self-alias-resolution",
             "--motivation",
@@ -264,7 +276,7 @@ def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_p
     res1 = runner.invoke(
         app,
         [
-            "_coach",
+            "_api",
             "finish",
             "self-alias-resolution",
             "--motivation",
@@ -307,7 +319,7 @@ def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_p
     res2 = runner.invoke(
         app,
         [
-            "_coach",
+            "_api",
             "finish",
             "self-alias-resolution",
             "--motivation",
@@ -335,7 +347,10 @@ def test_atomic_coach_finish_preserves_handwritten_notes_and_is_idempotent(tmp_p
     assert "更新版总结" in notes_after_2
     assert "用环境观测校准每步推理" not in notes_after_2
 
-    # learning_profile.md reflects done quest + Heptabase link + finish interface
+    # learning_profile.md and SKILL.md reflect auto-generated `_api` command reference
     profile = (tmp_path / "learning_profile.md").read_text(encoding="utf-8")
     assert "self-alias-resolution" in profile and "Heptabase 已同步" in profile
-    assert "augment _coach finish" in (tmp_path / "SKILL.md").read_text(encoding="utf-8")
+    assert "augment _api finish" in profile
+    skill_text = (tmp_path / "SKILL.md").read_text(encoding="utf-8")
+    assert "augment _api finish" in skill_text
+    assert "_coach" not in skill_text

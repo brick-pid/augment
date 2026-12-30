@@ -1,4 +1,8 @@
-"""Core learning workflow operations separated from CLI presentation."""
+"""Core learning workflow operations separated from CLI presentation.
+
+Every mutating workflow wraps its SQLite writes in `with db.unit_of_work()`,
+letting `augment.projections` materialize snapshots and files once per commit.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +11,7 @@ from pathlib import Path
 import re
 from typing import Iterable
 
-from augment.coach import SUPPORTED_AGENTS, normalize_agent_name, sync_coach_instructions
+from augment.coach import SUPPORTED_AGENTS, ensure_shared_coach_instructions, normalize_agent_name
 from augment.db import AugmentDB
 from augment.models import (
     Card,
@@ -18,8 +22,7 @@ from augment.models import (
     QuestStatus,
     ReviewLogRecord,
 )
-from augment.paths import quest_dir
-from augment.workspace import ensure_quest_workspace, sync_quest_and_parent_files
+from augment.workspace import ensure_quest_workspace
 
 MAX_CARD_ANSWER_CHARS = 120
 
@@ -79,7 +82,7 @@ def create_node(
     refs: Iterable[QuestRef] | None = None,
     order_index: int | None = None,
 ) -> Quest:
-    """Atomic CREATE primitive: create any quest, domain, or goal node and sync UI."""
+    """Atomic CREATE primitive: create any quest, domain, or goal node and sync projections."""
     clean_title = title.strip()
     clean_q = (question or clean_title).strip()
     if not clean_title and not clean_q:
@@ -87,29 +90,29 @@ def create_node(
     if not clean_title:
         clean_title = clean_q[:48]
 
-    parent_id: str | None = None
-    if kind != QuestKind.GOAL:
-        if parent_ref is not None:
-            if parent_ref.strip().lower() not in {"none", "null"}:
-                parent_id = db.resolve_quest(parent_ref).id
-        else:
-            root = db.get_quest("root")
-            if root is not None:
-                parent_id = root.id
+    with db.unit_of_work() as uow:
+        parent_id: str | None = None
+        if kind != QuestKind.GOAL:
+            if parent_ref is not None:
+                if parent_ref.strip().lower() not in {"none", "null"}:
+                    parent_id = db.resolve_quest(parent_ref).id
+            else:
+                root = db.get_quest("root")
+                if root is not None:
+                    parent_id = root.id
 
-    node = db.create_quest(
-        title=clean_title,
-        question=clean_q,
-        parent_id=parent_id,
-        kind=kind,
-        status=QuestStatus.TODO,
-        quest_id=quest_id,
-        refs=refs,
-        order_index=order_index,
-        sync_ui=False,
-    )
-    sync_quest_and_parent_files(db, node.id)
-    db.export_ui_state()
+        node = db.create_quest(
+            title=clean_title,
+            question=clean_q,
+            parent_id=parent_id,
+            kind=kind,
+            status=QuestStatus.TODO,
+            quest_id=quest_id,
+            refs=refs,
+            order_index=order_index,
+        )
+        uow.touch(node.id, parent_id)
+    ensure_quest_workspace(db, node.id)
     return node
 
 
@@ -129,37 +132,30 @@ def update_node(
     if all(v is None for v in (title, question, parent_ref, kind, refs, order_index)):
         raise ValueError("请至少提供一个需要更新的字段（--title / --question / --parent / --kind / --ref / --order）。")
 
-    quest = db.resolve_quest(quest_ref)
-    old_parent_id = quest.parent_id
-    updated = quest
+    with db.unit_of_work() as uow:
+        quest = db.resolve_quest(quest_ref)
+        old_parent_id = quest.parent_id
+        updated = quest
 
-    if any(v is not None for v in (title, question, kind, refs)) or (order_index is not None and parent_ref is None):
-        updated = db.update_quest_fields(
-            quest.id,
-            title=title,
-            question=question,
-            kind=kind,
-            refs=refs,
-            replace_refs=replace_refs,
-            order_index=order_index if parent_ref is None else None,
-            sync_ui=False,
-        )
+        if any(v is not None for v in (title, question, kind, refs)) or (order_index is not None and parent_ref is None):
+            updated = db.update_quest_fields(
+                quest.id,
+                title=title,
+                question=question,
+                kind=kind,
+                refs=refs,
+                replace_refs=replace_refs,
+                order_index=order_index if parent_ref is None else None,
+            )
 
-    if parent_ref is not None:
-        new_parent_id = None if parent_ref.strip().lower() in {"none", "null"} else db.resolve_quest(parent_ref).id
-        updated, old_parent_id = db.move_quest(
-            quest.id,
-            new_parent_id,
-            order_index=order_index,
-            sync_ui=False,
-        )
-
-    sync_quest_and_parent_files(db, updated.id)
-    if old_parent_id and old_parent_id != updated.parent_id and db.get_quest(old_parent_id) is not None:
-        ensure_quest_workspace(db, old_parent_id)
-    if (quest_dir(updated.id, db.home) / "AGENTS.md").exists():
-        sync_coach_instructions(db, updated)
-    db.export_ui_state()
+        if parent_ref is not None:
+            new_parent_id = None if parent_ref.strip().lower() in {"none", "null"} else db.resolve_quest(parent_ref).id
+            updated, old_parent_id = db.move_quest(
+                quest.id,
+                new_parent_id,
+                order_index=order_index,
+            )
+        uow.touch(updated.id, old_parent_id, updated.parent_id)
     return updated, old_parent_id
 
 
@@ -170,12 +166,11 @@ def delete_node(
     recursive: bool = False,
 ) -> tuple[Quest, list[str]]:
     """Atomic DELETE primitive: remove a leaf or recursive subtree (preserving notes.md on disk)."""
-    quest = db.resolve_quest(quest_ref)
-    old_parent_id = quest.parent_id
-    deleted, removed_ids = db.delete_quest(quest.id, recursive=recursive, sync_ui=False)
-    if old_parent_id and db.get_quest(old_parent_id) is not None:
-        ensure_quest_workspace(db, old_parent_id)
-    db.export_ui_state()
+    with db.unit_of_work() as uow:
+        quest = db.resolve_quest(quest_ref)
+        old_parent_id = quest.parent_id
+        deleted, removed_ids = db.delete_quest(quest.id, recursive=recursive)
+        uow.touch(old_parent_id)
     return deleted, removed_ids
 
 
@@ -197,45 +192,46 @@ def prepare_study(
     agent: str | None = None,
     now: datetime | None = None,
 ) -> Quest:
-    """Select quest, validate/advance state, start study timer, and sync workspace + Coach instructions."""
-    if agent:
-        norm = normalize_agent_name(agent)
-        if norm not in SUPPORTED_AGENTS:
-            raise ValueError(f"不支持的 Coach Agent: {agent}（可选: {', '.join(SUPPORTED_AGENTS)}）")
-        db.set_coach_agent(norm, sync_ui=False)
+    """Select quest, validate/advance state, start study timer, and sync workspace + projections."""
+    with db.unit_of_work(now=now) as uow:
+        if agent:
+            norm = normalize_agent_name(agent)
+            if norm not in SUPPORTED_AGENTS:
+                raise ValueError(f"不支持的 Coach Agent: {agent}（可选: {', '.join(SUPPORTED_AGENTS)}）")
+            db.set_coach_agent(norm)
 
-    if quest_ref:
-        quest = db.resolve_quest(quest_ref)
-    else:
-        picked = pick_default_quest(db)
-        if picked is None:
-            raise ValueError("没有可学习的课题，请先运行 `augment add` 添加。")
-        quest = picked
+        if quest_ref:
+            quest = db.resolve_quest(quest_ref)
+        else:
+            picked = pick_default_quest(db)
+            if picked is None:
+                raise ValueError("没有可学习的课题，请先运行 `augment add` 添加。")
+            quest = picked
 
-    if quest.kind in {QuestKind.GOAL, QuestKind.DOMAIN}:
-        kind_zh = "长期目标" if quest.kind == QuestKind.GOAL else "能力域"
-        children = db.get_children(quest.id)
-        if children:
-            choices = "\n".join(f"  - {c.id}  {c.title}" for c in children[:8])
+        if quest.kind in {QuestKind.GOAL, QuestKind.DOMAIN}:
+            kind_zh = "长期目标" if quest.kind == QuestKind.GOAL else "能力域"
+            children = db.get_children(quest.id)
+            if children:
+                choices = "\n".join(f"  - {c.id}  {c.title}" for c in children[:8])
+                raise ValueError(
+                    f"「{quest.title}」({quest.id}) 是{kind_zh}分组节点，不能直接启动 Coach。"
+                    f"请从中选择一个具体课题：\n{choices}"
+                )
             raise ValueError(
-                f"「{quest.title}」({quest.id}) 是{kind_zh}分组节点，不能直接启动 Coach。"
-                f"请从中选择一个具体课题：\n{choices}"
+                f"「{quest.title}」({quest.id}) 是{kind_zh}分组节点，请先运行 `augment add --parent {quest.id}` 添加具体课题。"
             )
-        raise ValueError(
-            f"「{quest.title}」({quest.id}) 是{kind_zh}分组节点，请先运行 `augment add --parent {quest.id}` 添加具体课题。"
-        )
 
-    # Advance TODO into ACTIVE; keep READY/SPLIT/DONE intact unless rework needed.
-    rework = bool(db.list_rework_cards(quest_id=quest.id))
-    if quest.status == QuestStatus.TODO:
-        quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
-    elif quest.status == QuestStatus.DONE and rework:
-        quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
+        rework = bool(db.list_rework_cards(quest_id=quest.id))
+        if quest.status == QuestStatus.TODO:
+            quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now)
+        elif quest.status == QuestStatus.DONE and rework:
+            quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now)
 
-    quest = db.start_study_timer(quest.id, now=now)
+        quest = db.start_study_timer(quest.id, now=now)
+        db.set_current_quest_id(quest.id)
+        uow.touch(quest.id)
     ensure_quest_workspace(db, quest.id)
-    sync_coach_instructions(db, quest, agent=agent, sync_workspace_root=True)
-    db.set_current_quest_id(quest.id, sync_ui=True)
+    ensure_shared_coach_instructions(db.home, agent=agent or db.get_coach_agent())
     return quest
 
 
@@ -246,39 +242,35 @@ def split_quest(
     *,
     now: datetime | None = None,
 ) -> tuple[Quest, list[Quest]]:
-    """Decompose a quest into 2–4 subquests and transition parent to `split`."""
-    parent = db.resolve_quest(quest_ref)
+    """Decompose a quest into 2–4 subquests (parent status derives to `split` automatically)."""
     items = [(t.strip(), (q or t).strip()) for t, q in subquests if (t or q or "").strip()]
     if not (2 <= len(items) <= 4):
         raise ValueError(f"拆题需要 2 到 4 个子题（当前 {len(items)} 个），确保每个子题可在 30 分钟内想通。")
 
-    updated_parent = db.transition_status(
-        parent.id,
-        QuestStatus.SPLIT,
-        flush_timer=True,
-        now=now,
-        sync_ui=False,
-    )
+    with db.unit_of_work(now=now) as uow:
+        parent = db.resolve_quest(quest_ref)
+        if parent.status == QuestStatus.DONE:
+            db.transition_status(parent.id, QuestStatus.ACTIVE, flush_timer=True, now=now)
+        else:
+            db.flush_all_active_timers(now=now)
 
-    child_kind = QuestKind.DOMAIN if parent.kind == QuestKind.GOAL else QuestKind.QUEST
-    created: list[Quest] = []
-    for title, question in items:
-        child = db.create_quest(
-            title=title,
-            question=question,
-            parent_id=parent.id,
-            kind=child_kind,
-            status=QuestStatus.TODO,
-            sync_ui=False,
-        )
+        child_kind = QuestKind.DOMAIN if parent.kind == QuestKind.GOAL else QuestKind.QUEST
+        created: list[Quest] = []
+        for title, question in items:
+            child = db.create_quest(
+                title=title,
+                question=question,
+                parent_id=parent.id,
+                kind=child_kind,
+                status=QuestStatus.TODO,
+            )
+            created.append(child)
+            uow.touch(child.id)
+        uow.touch(parent.id, parent.parent_id)
+
+    for child in created:
         ensure_quest_workspace(db, child.id)
-        sync_coach_instructions(db, child)
-        created.append(child)
-
-    sync_quest_and_parent_files(db, updated_parent.id)
-    sync_coach_instructions(db, updated_parent)
-    db.export_ui_state(now=now)
-    refreshed_parent = db.get_quest(updated_parent.id) or updated_parent
+    refreshed_parent = db.get_quest(parent.id) or parent
     return refreshed_parent, created
 
 
@@ -314,37 +306,33 @@ def merge_quest(
     now: datetime | None = None,
 ) -> tuple[Quest, Quest | None]:
     """Merge completed child conclusions back into a `ready` parent quest."""
-    quest = db.resolve_quest(quest_ref)
     clean_synthesis = synthesis.strip()
     if not clean_synthesis:
         raise ValueError("合并回父题必须提供非空的 --synthesis 推导结论。")
 
-    children = db.get_children(quest.id)
-    if not children:
-        raise ValueError(f"课题 {quest.id} 没有子题，请使用 finish 通关。")
+    with db.unit_of_work(now=now) as uow:
+        quest = db.resolve_quest(quest_ref)
+        children = db.get_children(quest.id)
+        if not children:
+            raise ValueError(f"课题 {quest.id} 没有子题，请使用 finish 通关。")
 
-    incomplete = [c for c in children if not c.is_done]
-    if incomplete:
-        names = ", ".join(f"{c.id}({c.status.value})" for c in incomplete)
-        raise ValueError(f"仍有子题未通关，不能合并: {names}")
+        incomplete = [c for c in children if not c.is_done]
+        if incomplete:
+            names = ", ".join(f"{c.id}({c.status.value})" for c in incomplete)
+            raise ValueError(f"仍有子题未通关，不能合并: {names}")
 
-    if quest.status != QuestStatus.READY:
-        raise ValueError(f"课题当前状态为 {quest.status.value}，仅 ready 状态可以合并。")
+        if quest.status != QuestStatus.READY:
+            raise ValueError(f"课题当前状态为 {quest.status.value}，仅 ready 状态可以合并。")
 
-    updated = db.transition_status(
-        quest.id,
-        QuestStatus.DONE,
-        conclusion=clean_synthesis,
-        flush_timer=True,
-        now=now,
-        sync_ui=False,
-    )
-    sync_quest_and_parent_files(db, updated.id)
-    sync_coach_instructions(db, updated)
+        updated = db.transition_status(
+            quest.id,
+            QuestStatus.DONE,
+            conclusion=clean_synthesis,
+            flush_timer=True,
+            now=now,
+        )
+        uow.touch(updated.id, updated.parent_id)
     parent = db.get_quest(updated.parent_id) if updated.parent_id else None
-    if parent is not None:
-        sync_coach_instructions(db, parent)
-    db.export_ui_state(now=now)
     return updated, parent
 
 
@@ -446,14 +434,7 @@ def finish_quest(
     now: datetime | None = None,
 ) -> dict[str, object]:
     """Atomic one-shot Agent wrap-up: upsert notes.md summary + validate/create cards + pass quest + prepare Heptabase payload."""
-    quest = db.resolve_quest(quest_ref)
-    if quest.kind in {QuestKind.GOAL, QuestKind.DOMAIN}:
-        raise ValueError(f"「{quest.title}」是分组节点，不能直接收尾通关。")
-    if db.get_children(quest.id):
-        raise ValueError("该课题已拆出子题，请等子题全部完成后使用 merge 合并。")
-
     card_specs = list(cards)
-    # Validate ALL cards upfront so partial writes never happen on a bad card.
     for _ctype, q_text, a_text in card_specs:
         validate_card_quality(q_text, a_text)
 
@@ -469,48 +450,47 @@ def finish_quest(
     if not final_conclusion:
         raise ValueError("finish 收尾需要提供 --motivation / --mechanism、--conclusion 或 --notes-summary。")
 
-    qdir = ensure_quest_workspace(db, quest.id)
-    summary_body = notes_summary.strip() or final_conclusion
-    notes_updated = upsert_notes_summary(qdir / "notes.md", summary_body)
+    with db.unit_of_work(now=now) as uow:
+        quest = db.resolve_quest(quest_ref)
+        if quest.kind in {QuestKind.GOAL, QuestKind.DOMAIN}:
+            raise ValueError(f"「{quest.title}」是分组节点，不能直接收尾通关。")
+        if db.get_children(quest.id):
+            raise ValueError("该课题已拆出子题，请等子题全部完成后使用 merge 合并。")
 
-    created_cards: list[Card] = []
-    for ctype, q_text, a_text in card_specs:
-        created_cards.append(
-            db.create_card(
-                quest_id=quest.id,
-                card_type=ctype,
-                question=q_text,
-                answer=a_text,
-                sync_ui=False,
+        qdir = ensure_quest_workspace(db, quest.id)
+        summary_body = notes_summary.strip() or final_conclusion
+        notes_updated = upsert_notes_summary(qdir / "notes.md", summary_body)
+
+        created_cards: list[Card] = []
+        for ctype, q_text, a_text in card_specs:
+            created_cards.append(
+                db.create_card(
+                    quest_id=quest.id,
+                    card_type=ctype,
+                    question=q_text,
+                    answer=a_text,
+                )
             )
+
+        if quest.status == QuestStatus.TODO:
+            quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now)
+
+        updated = db.transition_status(
+            quest.id,
+            QuestStatus.DONE,
+            conclusion=final_conclusion,
+            flush_timer=True,
+            now=now,
         )
+        if heptabase_card_id:
+            updated = db.set_quest_heptabase(
+                updated.id,
+                heptabase_card_id,
+                whiteboard_id=heptabase_whiteboard_id,
+            )
+        uow.touch(updated.id, updated.parent_id)
 
-    if quest.status == QuestStatus.TODO:
-        quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
-
-    updated = db.transition_status(
-        quest.id,
-        QuestStatus.DONE,
-        conclusion=final_conclusion,
-        flush_timer=True,
-        now=now,
-        sync_ui=False,
-    )
-    if heptabase_card_id:
-        updated = db.set_quest_heptabase(
-            updated.id,
-            heptabase_card_id,
-            whiteboard_id=heptabase_whiteboard_id,
-            sync_ui=False,
-        )
-
-    sync_quest_and_parent_files(db, updated.id)
-    sync_coach_instructions(db, updated)
     parent = db.get_quest(updated.parent_id) if updated.parent_id else None
-    if parent is not None:
-        sync_coach_instructions(db, parent)
-    db.export_ui_state(now=now)
-
     all_cards = db.list_cards(quest_id=updated.id)
     hb_markdown = render_heptabase_card_markdown(
         updated,
@@ -549,17 +529,28 @@ def review_card(
     now: datetime | None = None,
     duration_ms: int | None = None,
 ) -> tuple[Card, ReviewLogRecord]:
-    """Record a card review and sync quest files if rework flag changes."""
-    updated, log = db.review_card(
-        card_id,
-        rating,
-        now=now,
-        duration_ms=duration_ms,
-        sync_ui=False,
-    )
-    quest = db.get_quest(updated.quest_id)
-    if quest is not None:
-        sync_quest_and_parent_files(db, quest.id)
-        sync_coach_instructions(db, quest)
-    db.export_ui_state(now=now)
+    """Record a card review inside a UnitOfWork and refresh projections once."""
+    with db.unit_of_work(now=now) as uow:
+        updated, log = db.review_card(
+            card_id,
+            rating,
+            now=now,
+            duration_ms=duration_ms,
+        )
+        uow.touch(updated.quest_id)
     return updated, log
+
+
+def link_heptabase(
+    db: AugmentDB,
+    quest_ref: str,
+    card_id: str,
+    *,
+    whiteboard_id: str | None = None,
+) -> Quest:
+    """Bind a synced Heptabase card/whiteboard inside a UnitOfWork."""
+    with db.unit_of_work() as uow:
+        quest = db.resolve_quest(quest_ref)
+        updated = db.set_quest_heptabase(quest.id, card_id, whiteboard_id=whiteboard_id)
+        uow.touch(updated.id)
+    return updated

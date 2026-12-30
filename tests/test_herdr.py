@@ -134,6 +134,12 @@ def _make_fake_herdr_runner(state: dict):
                         t["labels"]["augment.editor"] = "shell"
                         t["foreground"] = {"name": "zsh"}
             return CommandOutput(0, "", "")
+        if argv[:2] == ["hc", "wait"]:
+            state.setdefault("hc_waits", []).append(argv[2])
+            return CommandOutput(0, "", "")
+        if argv[:2] == ["hc", "send"]:
+            state.setdefault("hc_sent", []).append((argv[2], argv[3]))
+            return CommandOutput(0, "", "")
         if argv[:2] == ["hc", "read"]:
             return CommandOutput(0, state.get("hc_read_tail", "E45: 'readonly' option is set"), "")
         if argv[:3] == ["herdr-app", "do", "space.new"]:
@@ -270,12 +276,13 @@ def test_single_dojo_preserves_tab_saves_vim_and_guards_working(tmp_path: Path, 
         assert r1.coach_terminal in r2.killed_coaches
 
         # Coach always launches in the shared `quests/` workspace root (trust once for all quests!)
-        # while `quests/AGENTS.md` tracks the active quest (`q2`).
+        # with one static shared `quests/AGENTS.md` (no per-quest AGENTS.md).
         shared_root = str((tmp_path / "data" / "quests").resolve())
         coach_folders = [folder for name, folder in state["opened_folders"] if name and name.startswith("Coach")]
         assert len(coach_folders) == 2 and all(f == shared_root for f in coach_folders)
         root_agents = (tmp_path / "data" / "quests" / "AGENTS.md").read_text(encoding="utf-8")
-        assert q2.id in root_agents and str(tmp_path / "data" / "quests" / q2.id / "notes.md") in root_agents
+        assert "augment _api get" in root_agents
+        assert not (tmp_path / "data" / "quests" / q2.id / "AGENTS.md").exists()
 
 
 def test_notes_save_failure_and_unknown_editor_abort_switch(tmp_path: Path, monkeypatch) -> None:
@@ -353,32 +360,62 @@ def test_parse_agy_conversations_and_quest_session_binding_resume(tmp_path: Path
         q1 = workflow.add_quest(db, question="First topic?", title="Topic One")
         q2 = workflow.add_quest(db, question="Second topic?", title="Topic Two")
 
-        # 1. Launch q1 -> new session (`-i`), simulates agy creating u_q1
+        # 1. Launch q1 -> bare ["agy"] argv + hc send opening prompt; simulate unrelated + matching agy conversations
         r1 = open_study_in_herdr(db, q1, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
         assert r1.resumed_session_id is None
-        assert "-i " in state["opened_argvs"][-1][-1]
-        state["agy_conversations"].append({"id": u_q1, "status": "active", "title": "Topic One"})
+        assert state["opened_argvs"][-1] == ["agy"]
+        assert len(state["hc_sent"]) == 1
+        sent_addr, sent_prompt = state["hc_sent"][-1]
+        assert sent_addr == r1.coach_terminal and q1.title in sent_prompt
 
-        # 2. Switch to q2 -> automatically captures & binds u_q1 to q1 BEFORE closing old Coach!
-        r2 = open_study_in_herdr(db, q2, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
-        assert r2.resumed_session_id is None
-        assert db.get_quest_session(q1.id, "agy") == u_q1
-        state["agy_conversations"][-1]["status"] = "idle"
-        state["agy_conversations"].append({"id": u_q2, "status": "active", "title": "Topic Two"})
+        # Unrelated concurrent agy conversation MUST NOT bind!
+        u_bogus = "99999999-9999-4000-8000-999999999999"
+        state["agy_conversations"].append({"id": u_bogus, "status": "active", "title": "Unrelated antigravity chat"})
+        # Switch to q2 before q1's matching title exists -> q1 stays unbound (refuses bogus chat)
+        r_mid = open_study_in_herdr(db, q2, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
+        assert db.get_quest_session(q1.id, "agy") is None
+        assert state["opened_argvs"][-1] == ["agy"]
 
-        # 3. Revisit q1 -> binds u_q2 to q2 AND resumes q1 via `--resume u_q1`!
-        r3 = open_study_in_herdr(db, q1, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
+        # Simulate q2's conversation title matching its opening prompt prefix
+        q2_opening = state["hc_sent"][-1][1]
+        state["agy_conversations"].append({"id": u_q2, "status": "active", "title": q2_opening[:32]})
+
+        # 2. Switch back to q1 -> binds u_q2 to q2 cleanly!
+        r2 = open_study_in_herdr(db, q1, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
         assert db.get_quest_session(q2.id, "agy") == u_q2
-        assert r3.resumed_session_id == u_q1
-        assert f"--resume {u_q1}" in state["opened_argvs"][-1][-1]
-        assert "-i " not in state["opened_argvs"][-1][-1]
+        assert r2.resumed_session_id is None
+        q1_opening = state["hc_sent"][-1][1]
+        state["agy_conversations"][-1]["status"] = "idle"
+        state["agy_conversations"].append({"id": u_q1, "status": "active", "title": q1_opening[:32]})
+
+        # 3. Revisit q2 -> binds u_q1 to q1 AND resumes q2 via direct argv ["agy", "--resume", u_q2] (no hc send!)
+        sent_before_resume = len(state["hc_sent"])
+        r3 = open_study_in_herdr(db, q2, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
+        assert db.get_quest_session(q1.id, "agy") == u_q1
+        assert r3.resumed_session_id == u_q2
+        assert state["opened_argvs"][-1] == ["agy", "--resume", u_q2]
+        assert len(state["hc_sent"]) == sent_before_resume
 
         # UI state reflects bound sessions
-        ui = db.build_ui_state()
+        from augment.projections import build_ui_state
+
+        ui = build_ui_state(db)
         q1_node = next(n for n in ui.quests if n.id == q1.id)
         assert q1_node.has_coach_session is True
 
-        # 4. Explicit `new_session=True` clears binding and launches fresh `-i`
+        # 4. Explicit `new_session=True` clears binding and launches fresh ["agy"] + hc send
         r4 = open_study_in_herdr(db, q1, agent="agy", new_session=True, runner=fake_runner, sleep_fn=lambda _: None)
         assert r4.resumed_session_id is None
-        assert "-i " in state["opened_argvs"][-1][-1]
+        assert state["opened_argvs"][-1] == ["agy"]
+        assert len(state["hc_sent"]) == sent_before_resume + 1
+
+        # 5. Claude pre-generates UUID via --session-id directly (no agy conversation diffing)
+        r5 = open_study_in_herdr(db, q1, agent="claude", runner=fake_runner, sleep_fn=lambda _: None)
+        assert r5.resumed_session_id is None
+        claude_argv = state["opened_argvs"][-1]
+        assert claude_argv[:2] == ["claude", "--session-id"]
+        claude_sid = claude_argv[2]
+        assert db.get_quest_session(q1.id, "claude") == claude_sid
+        r6 = open_study_in_herdr(db, q1, agent="claude", runner=fake_runner, sleep_fn=lambda _: None)
+        assert r6.resumed_session_id == claude_sid
+        assert state["opened_argvs"][-1] == ["claude", "--resume", claude_sid]

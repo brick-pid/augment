@@ -1,22 +1,26 @@
 """Thin Typer CLI for Augment with lazy heavy imports (< 200ms cold start).
 
 User-visible commands strictly remain: augment, add, study, review.
+All internal commands live under one hidden namespace: `augment _api`.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sys
 import time
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Any, Callable, Optional
 
 import typer
+from pydantic import BaseModel
 
-from augment.db import AugmentDB
+from augment.db import AugmentDB, _live_study_seconds
 from augment.models import CardType, Quest, QuestKind, QuestRef, QuestStatus, parse_iso_utc, utc_now
 from augment.paths import quest_dir
+from augment.projections import build_ui_state, export_ui_state
 from augment.workspace import STATUS_ZH, ensure_seeded
 
 app = typer.Typer(
@@ -26,9 +30,7 @@ app = typer.Typer(
     no_args_is_help=False,
 )
 
-coach_app = typer.Typer(help="内部接口：供 Coach 在用户确认后更新状态。")
-api_app = typer.Typer(help="内部接口：调试与 Mod 写操作。")
-app.add_typer(coach_app, name="_coach", hidden=True)
+api_app = typer.Typer(help="内部接口：供 Coach、Personal Agent 与 Herdr Mod 调用。")
 app.add_typer(api_app, name="_api", hidden=True)
 
 STATUS_STYLE: dict[QuestStatus, tuple[str, str]] = {
@@ -50,13 +52,33 @@ def _echo_err(msg: str) -> None:
     typer.echo(f"错误: {msg}", err=True)
 
 
+def _api_json(func: Callable[..., Any]) -> Callable[..., None]:
+    """Unified JSON serializer & error handler for all `augment _api` commands."""
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> None:
+        try:
+            result = func(*args, **kwargs)
+        except (KeyError, ValueError, RuntimeError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        if result is None:
+            return
+        if isinstance(result, BaseModel):
+            typer.echo(result.model_dump_json(indent=2))
+        else:
+            typer.echo(json.dumps(result, indent=2, ensure_ascii=False))
+
+    return wrapper
+
+
 def _render_dashboard(db: AugmentDB) -> None:
     from rich.console import Console
     from rich.panel import Panel
     from rich.tree import Tree
 
     console = Console()
-    state = db.build_ui_state()
+    state = build_ui_state(db)
     current = db.get_quest(state.current_quest_id) if state.current_quest_id else None
     rec = db.get_quest(state.today_recommended_quest_id) if state.today_recommended_quest_id else None
 
@@ -142,7 +164,7 @@ def main(
         return
     with _open_db() as db:
         if as_json:
-            typer.echo(db.build_ui_state().model_dump_json(indent=2))
+            typer.echo(build_ui_state(db).model_dump_json(indent=2))
         else:
             _render_dashboard(db)
 
@@ -155,7 +177,7 @@ def cmd_add(
     goal: Annotated[bool, typer.Option("--goal", "-g", help="作为顶层长期目标添加")] = False,
     auto_parent: Annotated[bool, typer.Option("--auto", "-a", help="用 AI 自动选择最合适的父节点")] = False,
     no_ai: Annotated[bool, typer.Option("--no-ai", help="禁用交互式 AI 父节点推荐")] = False,
-    model: Annotated[Optional[str], typer.Option("--model", help="AI 推荐模型（默认 helium，可选 neon）")] = None,
+    model: Annotated[Optional[str], typer.Option("--model", help="AI 推荐模型")] = None,
     quest_id: Annotated[Optional[str], typer.Option("--id", help="自定义课题 ID")] = None,
     as_json: Annotated[bool, typer.Option("--json", help="输出 JSON")] = False,
 ) -> None:
@@ -168,13 +190,7 @@ def cmd_add(
         picked_reason: str | None = None
 
         if not goal and chosen_parent is None and not no_ai:
-            should_suggest = auto_parent
-            if not should_suggest and not as_json and sys.stdin.isatty():
-                from augment.ai import load_google_api_key
-
-                key, _ = load_google_api_key(db.home)
-                should_suggest = key is not None
-
+            should_suggest = auto_parent or (not as_json and sys.stdin.isatty() and os.environ.get("AUGMENT_AI_OFFLINE") != "1")
             if should_suggest:
                 from augment.ai import suggest_parent
 
@@ -219,10 +235,7 @@ def cmd_add(
 
         parent_label = quest.parent_id or "顶层长期目标"
         typer.echo(f"✓ 已添加课题 [{quest.id}] {quest.title}")
-        if picked_reason:
-            typer.echo(f"  父节点: {parent_label}（{picked_reason}）")
-        else:
-            typer.echo(f"  父节点: {parent_label}")
+        typer.echo(f"  父节点: {parent_label}" + (f"（{picked_reason}）" if picked_reason else ""))
         typer.echo(f"  目录: {quest_dir(quest.id, db.home)}")
 
 
@@ -243,7 +256,7 @@ def cmd_study(
 
     with _open_db() as db:
         if editor is not None:
-            db.set_notes_editor(editor, sync_ui=False)
+            db.set_notes_editor(editor)
         chosen_editor = db.get_notes_editor()
         try:
             quest = workflow.prepare_study(db, quest_ref, agent=agent)
@@ -552,238 +565,8 @@ def cmd_install_herdr(
 
 
 # ======================================================================
-# Internal Coach Interface (`augment _coach ...`)
+# Unified Internal API (`augment _api ...`)
 # ======================================================================
-@coach_app.command("split")
-def coach_split(
-    quest_ref: Annotated[str, typer.Argument(help="父课题 ID")],
-    sub: Annotated[list[str], typer.Option("--sub", "-s", help="2–4 个子题，格式 '标题::问题' 或 '问题'")],
-) -> None:
-    """将课题拆成 2–4 个子题。"""
-    from augment import workflow
-
-    with _open_db() as db:
-        try:
-            parsed: list[tuple[str, str | None]] = []
-            for raw in sub:
-                if "::" in raw:
-                    t, q = raw.split("::", 1)
-                    parsed.append((t.strip(), q.strip()))
-                else:
-                    clean = raw.strip()
-                    parsed.append((clean[:48], clean))
-            parent, created = workflow.split_quest(db, quest_ref, parsed)
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(
-            json.dumps(
-                {"ok": True, "parent": parent.model_dump(), "children": [c.model_dump() for c in created]},
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
-
-
-@coach_app.command("finish")
-def coach_finish(
-    quest_ref: Annotated[str, typer.Argument(help="课题 ID")],
-    motivation: Annotated[str, typer.Option("--motivation", help="核心：设计动机")] = "",
-    mechanism: Annotated[str, typer.Option("--mechanism", help="核心：实现机制")] = "",
-    assumptions: Annotated[str, typer.Option("--assumptions", help="可选：前提假设")] = "",
-    boundaries: Annotated[str, typer.Option("--boundaries", help="可选：失效边界")] = "",
-    conclusion: Annotated[str, typer.Option("--conclusion", "-c", help="可选：补充结论")] = "",
-    notes_summary: Annotated[str, typer.Option("--notes-summary", help="写入 notes.md 提炼总结区的 Markdown（保留手写内容）")] = "",
-    card: Annotated[Optional[list[str]], typer.Option("--card", help="复习卡片，格式 'idea::问题？::答案' 或 'structure::问题？::答案'（可重复）")] = None,
-    heptabase_card_id: Annotated[Optional[str], typer.Option("--heptabase-card-id", help="已绑定的 Heptabase 卡片 UUID（可选）")] = None,
-    heptabase_whiteboard_id: Annotated[Optional[str], typer.Option("--heptabase-whiteboard-id", help="Heptabase 白板 UUID（可选）")] = None,
-) -> None:
-    """一键收尾原子接口：安全写入 notes.md 总结 + 生成 FSRS 卡片 + 标记通关 + 返回 Heptabase 同步载荷。"""
-    from augment import workflow
-
-    parsed_cards: list[tuple[CardType, str, str]] = []
-    for raw in card or []:
-        parts = raw.split("::")
-        if len(parts) != 3:
-            typer.echo(
-                json.dumps(
-                    {"ok": False, "error": f"--card 格式错误，应为 'idea::问题？::答案' 或 'structure::问题？::答案'：{raw}"},
-                    ensure_ascii=False,
-                )
-            )
-            raise typer.Exit(1)
-        ctype_raw, q_text, a_text = (p.strip() for p in parts)
-        try:
-            ctype = CardType(ctype_raw.lower())
-        except ValueError as exc:
-            typer.echo(json.dumps({"ok": False, "error": f"不支持的卡片类型 '{ctype_raw}'（仅支持 idea / structure）"}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        parsed_cards.append((ctype, q_text, a_text))
-
-    with _open_db() as db:
-        try:
-            if not os.environ.get("PYTEST_CURRENT_TEST"):
-                from augment.herdr import flush_notes_in_herdr
-
-                target_quest = db.resolve_quest(quest_ref)
-                flush_notes_in_herdr(target_quest.id)
-            payload = workflow.finish_quest(
-                db,
-                quest_ref,
-                motivation=motivation,
-                mechanism=mechanism,
-                assumptions=assumptions,
-                boundaries=boundaries,
-                conclusion=conclusion,
-                notes_summary=notes_summary,
-                cards=parsed_cards,
-                heptabase_card_id=heptabase_card_id,
-                heptabase_whiteboard_id=heptabase_whiteboard_id,
-            )
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
-
-
-@coach_app.command("merge")
-def coach_merge(
-    quest_ref: Annotated[str, typer.Argument(help="待合并父课题 ID")],
-    synthesis: Annotated[str, typer.Option("--synthesis", "-s", help="由子题推出的父题完整结论（必填）")],
-) -> None:
-    """子题全部通关后合并回父题。"""
-    from augment import workflow
-
-    with _open_db() as db:
-        try:
-            updated, parent = workflow.merge_quest(db, quest_ref, synthesis=synthesis)
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "quest": updated.model_dump(),
-                    "parent": parent.model_dump() if parent else None,
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
-
-
-@coach_app.command("link-heptabase")
-def coach_link_heptabase(
-    quest_ref: Annotated[str, typer.Argument(help="课题 ID")],
-    card_id: Annotated[str, typer.Option("--card-id", help="Heptabase 笔记卡 UUID")],
-    whiteboard_id: Annotated[Optional[str], typer.Option("--whiteboard-id", help="Heptabase 白板 UUID（可选）")] = None,
-) -> None:
-    """绑定课题与已同步的 Heptabase 笔记卡 ID，避免重复创建。"""
-    from augment.coach import sync_coach_instructions
-    from augment.workspace import sync_quest_and_parent_files
-
-    with _open_db() as db:
-        try:
-            quest = db.resolve_quest(quest_ref)
-            updated = db.set_quest_heptabase(quest.id, card_id, whiteboard_id=whiteboard_id, sync_ui=False)
-            sync_quest_and_parent_files(db, updated.id)
-            sync_coach_instructions(db, updated)
-            db.export_ui_state()
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(json.dumps({"ok": True, "quest": updated.model_dump()}, indent=2, ensure_ascii=False))
-
-
-# ======================================================================
-# Internal API (`augment _api ...`)
-# ======================================================================
-@api_app.command("state")
-def api_state() -> None:
-    """输出 ui_state.json 快照并同步落盘（仅供调试或首次初始化）。"""
-    with _open_db() as db:
-        db.export_ui_state()
-        typer.echo(db.build_ui_state().model_dump_json())
-
-
-@api_app.command("theme")
-def api_theme(
-    mode: Annotated[Optional[str], typer.Argument(help="主题模式：light / dark / toggle；留空查询当前外观")] = None,
-) -> None:
-    """查看或一键切换 Augment 黑白双主题（同步更新 Herdr 与运行中的 Emacs）。"""
-    from augment.coach import detect_herdr_appearance
-    from augment.herdr import switch_herdr_theme
-
-    if mode is None:
-        current = detect_herdr_appearance()
-        typer.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "appearance": current,
-                    "theme": "augment-light" if current == "light" else "augment-dark",
-                },
-                ensure_ascii=False,
-            )
-        )
-        return
-
-    try:
-        payload = switch_herdr_theme(mode)
-    except ValueError as exc:
-        typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-        raise typer.Exit(1) from exc
-    typer.echo(json.dumps(payload, ensure_ascii=False))
-
-
-@api_app.command("suggest-parent")
-def api_suggest_parent(
-    question: Annotated[str, typer.Argument(help="新课题核心问题")],
-    model: Annotated[Optional[str], typer.Option("--model", help="模型名称或别名（默认 helium，可选 neon）")] = None,
-) -> None:
-    """智能推荐最适合挂载的 1–3 个父节点（Gemini 4 Helium/Neon，无 Key 时自动本地匹配）。"""
-    from augment.ai import suggest_parent
-
-    with _open_db() as db:
-        try:
-            result = suggest_parent(db, question, model=model)
-        except ValueError as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(result.model_dump_json())
-
-
-@api_app.command("bind-session")
-def api_bind_session(
-    quest_ref: Annotated[Optional[str], typer.Argument(help="课题 ID；留空取当前待绑定课题")] = None,
-    agent: Annotated[Optional[str], typer.Option("--agent", help="Coach Agent 名称")] = None,
-    session_id: Annotated[Optional[str], typer.Option("--session-id", help="显式指定会话 ID")] = None,
-) -> None:
-    """捕获或绑定课题与 Coach CLI 会话 ID。"""
-    from augment.coach import normalize_agent_name
-    from augment.herdr import capture_pending_coach_session
-
-    with _open_db() as db:
-        try:
-            chosen_agent = normalize_agent_name(agent or db.get_coach_agent())
-            if session_id:
-                if not quest_ref:
-                    raise ValueError("指定 --session-id 时必须提供课题 ID。")
-                quest = db.resolve_quest(quest_ref)
-                db.set_quest_session(quest.id, chosen_agent, session_id, sync_ui=True)
-                typer.echo(json.dumps({"ok": True, "quest_id": quest.id, "agent": chosen_agent, "session_id": session_id}, ensure_ascii=False))
-                return
-            qid = db.resolve_quest(quest_ref).id if quest_ref else None
-            captured = capture_pending_coach_session(db, quest_id=qid)
-            if captured:
-                db.export_ui_state()
-            typer.echo(json.dumps({"ok": True, "quest_id": qid, "agent": chosen_agent, "session_id": captured}, ensure_ascii=False))
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-
-
 def _parse_ref_options(raw_refs: list[str] | None) -> list[QuestRef] | None:
     if raw_refs is None:
         return None
@@ -801,48 +584,42 @@ def _parse_ref_options(raw_refs: list[str] | None) -> list[QuestRef] | None:
 
 
 @api_app.command("get")
+@_api_json
 def api_get(
     quest_ref: Annotated[Optional[str], typer.Argument(help="节点 ID；留空返回整棵课题树与统计")] = None,
-) -> None:
-    """原子读接口：不传 ID 返回整棵树快照，传 ID 返回该节点上下文、子题与卡片。"""
+) -> Any:
+    """查看整棵课题树，或传 ID 查看单节点完整上下文、子题与卡片。"""
     with _open_db() as db:
         if quest_ref is None:
-            typer.echo(db.build_ui_state().model_dump_json(indent=2))
-            return
-        try:
-            quest = db.resolve_quest(quest_ref)
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
+            return build_ui_state(db)
+        quest = db.resolve_quest(quest_ref)
         qdir = quest_dir(quest.id, db.home)
-        typer.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "quest": quest.model_dump(),
-                    "ancestors": [a.model_dump() for a in db.get_ancestors(quest.id)],
-                    "children": [c.model_dump() for c in db.get_children(quest.id)],
-                    "cards": [c.model_dump() for c in db.list_cards(quest_id=quest.id)],
-                    "quest_dir": str(qdir),
-                    "notes_path": str(qdir / "notes.md"),
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
+        cards = db.list_cards(quest_id=quest.id)
+        return {
+            "ok": True,
+            "quest": quest.model_dump(),
+            "study_minutes": _live_study_seconds(quest, utc_now()) // 60,
+            "ancestors": [a.model_dump() for a in db.get_ancestors(quest.id)],
+            "children": [c.model_dump() for c in db.get_children(quest.id)],
+            "cards": [c.model_dump() for c in cards],
+            "rework_cards": [c.model_dump() for c in cards if c.consecutive_again >= 2],
+            "quest_dir": str(qdir),
+            "notes_path": str(qdir / "notes.md"),
+        }
 
 
 @api_app.command("create")
+@_api_json
 def api_create(
-    title: Annotated[str, typer.Argument(help="节点标题（若未传 --question 同时作核心问题）")],
+    title: Annotated[str, typer.Argument(help="节点标题（未传 --question 时同时作核心问题）")],
     kind: Annotated[QuestKind, typer.Option("--kind", "-k", help="节点类型：quest / domain / goal")] = QuestKind.QUEST,
     question: Annotated[Optional[str], typer.Option("--question", "-q", help="核心问题或主线描述")] = None,
-    parent: Annotated[Optional[str], typer.Option("--parent", "-p", help="父节点 ID、auto（AI推荐）或 none")] = None,
+    parent: Annotated[Optional[str], typer.Option("--parent", "-p", help="父节点 ID、auto（AI 推荐）或 none")] = None,
     quest_id: Annotated[Optional[str], typer.Option("--id", help="自定义节点 slug ID")] = None,
     ref: Annotated[Optional[list[str]], typer.Option("--ref", help="参考资料 '标题::URL'（可重复）")] = None,
     order: Annotated[Optional[int], typer.Option("--order", help="同级排序位置")] = None,
-) -> None:
-    """原子增接口：统一创建 quest / domain / goal 节点，并实时同步 Herdr 左侧树。"""
+) -> dict[str, Any]:
+    """新建 quest / domain / goal 节点并实时同步 Herdr。"""
     from augment import workflow
 
     with _open_db() as db:
@@ -853,24 +630,21 @@ def api_create(
             sug = suggest_parent(db, (question or title).strip())
             resolved_parent = sug.recommendations[0].parent_id if sug.recommendations else None
 
-        try:
-            node = workflow.create_node(
-                db,
-                title=title,
-                question=question,
-                kind=kind,
-                parent_ref=resolved_parent,
-                quest_id=quest_id,
-                refs=_parse_ref_options(ref),
-                order_index=order,
-            )
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(json.dumps({"ok": True, "quest": node.model_dump()}, indent=2, ensure_ascii=False))
+        node = workflow.create_node(
+            db,
+            title=title,
+            question=question,
+            kind=kind,
+            parent_ref=resolved_parent,
+            quest_id=quest_id,
+            refs=_parse_ref_options(ref),
+            order_index=order,
+        )
+        return {"ok": True, "quest": node.model_dump()}
 
 
 @api_app.command("update")
+@_api_json
 def api_update(
     quest_ref: Annotated[str, typer.Argument(help="要更新的节点 ID")],
     title: Annotated[Optional[str], typer.Option("--title", "-t", help="新标题")] = None,
@@ -878,72 +652,154 @@ def api_update(
     parent: Annotated[Optional[str], typer.Option("--parent", "-p", help="移动到新父节点 ID（传 none 升为顶层）")] = None,
     kind: Annotated[Optional[QuestKind], typer.Option("--kind", "-k", help="变更节点类型：quest / domain / goal")] = None,
     ref: Annotated[Optional[list[str]], typer.Option("--ref", help="新增或替换参考资料 '标题::URL'")] = None,
-    replace_refs: Annotated[bool, typer.Option("--replace-refs", help="用 --ref 替换原有参考资料（默认追加）")] = False,
+    replace_refs: Annotated[bool, typer.Option("--replace-refs", help="用 --ref 替换原有参考资料")] = False,
     order: Annotated[Optional[int], typer.Option("--order", help="同级排序位置")] = None,
-) -> None:
-    """原子改接口：一次性更新节点标题、问题、父节点、类型、参考资料或排序，并实时同步 Herdr。"""
+) -> dict[str, Any]:
+    """更新节点标题、问题、父节点、类型、参考资料或排序。"""
     from augment import workflow
 
     with _open_db() as db:
-        try:
-            updated, old_parent_id = workflow.update_node(
-                db,
-                quest_ref,
-                title=title,
-                question=question,
-                parent_ref=parent,
-                kind=kind,
-                refs=_parse_ref_options(ref),
-                replace_refs=replace_refs,
-                order_index=order,
-            )
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "quest": updated.model_dump(),
-                    "old_parent_id": old_parent_id,
-                    "new_parent_id": updated.parent_id,
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
+        updated, old_parent_id = workflow.update_node(
+            db,
+            quest_ref,
+            title=title,
+            question=question,
+            parent_ref=parent,
+            kind=kind,
+            refs=_parse_ref_options(ref),
+            replace_refs=replace_refs,
+            order_index=order,
         )
+        return {
+            "ok": True,
+            "quest": updated.model_dump(),
+            "old_parent_id": old_parent_id,
+            "new_parent_id": updated.parent_id,
+        }
 
 
 @api_app.command("delete")
+@_api_json
 def api_delete(
     quest_ref: Annotated[str, typer.Argument(help="要删除的节点 ID")],
     recursive: Annotated[bool, typer.Option("--recursive", "-r", help="若含子节点，递归删除整棵子树")] = False,
-) -> None:
-    """原子删接口：从课题树删除节点（保留本地 notes.md 不物理删盘），并实时同步 Herdr。"""
+) -> dict[str, Any]:
+    """从课题树删除节点（保留磁盘上的 notes.md）。"""
     from augment import workflow
 
     with _open_db() as db:
+        deleted, removed_ids = workflow.delete_node(db, quest_ref, recursive=recursive)
+        return {"ok": True, "deleted_id": deleted.id, "removed_ids": removed_ids, "notes_preserved": True}
+
+
+@api_app.command("split")
+@_api_json
+def api_split(
+    quest_ref: Annotated[str, typer.Argument(help="父课题 ID")],
+    sub: Annotated[list[str], typer.Option("--sub", "-s", help="2–4 个子题，格式 '标题::问题' 或 '问题'")],
+) -> dict[str, Any]:
+    """将课题拆成 2–4 个子题。"""
+    from augment import workflow
+
+    parsed: list[tuple[str, str | None]] = []
+    for raw in sub:
+        if "::" in raw:
+            t, q = raw.split("::", 1)
+            parsed.append((t.strip(), q.strip()))
+        else:
+            clean = raw.strip()
+            parsed.append((clean[:48], clean))
+    with _open_db() as db:
+        parent, created = workflow.split_quest(db, quest_ref, parsed)
+        return {"ok": True, "parent": parent.model_dump(), "children": [c.model_dump() for c in created]}
+
+
+@api_app.command("merge")
+@_api_json
+def api_merge(
+    quest_ref: Annotated[str, typer.Argument(help="待合并父课题 ID")],
+    synthesis: Annotated[str, typer.Option("--synthesis", "-s", help="由子题推出的父题完整结论（必填）")],
+) -> dict[str, Any]:
+    """子题全部通关后合并回父题。"""
+    from augment import workflow
+
+    with _open_db() as db:
+        updated, parent = workflow.merge_quest(db, quest_ref, synthesis=synthesis)
+        return {
+            "ok": True,
+            "quest": updated.model_dump(),
+            "parent": parent.model_dump() if parent else None,
+        }
+
+
+@api_app.command("finish")
+@_api_json
+def api_finish(
+    quest_ref: Annotated[str, typer.Argument(help="课题 ID")],
+    motivation: Annotated[str, typer.Option("--motivation", help="核心：设计动机")] = "",
+    mechanism: Annotated[str, typer.Option("--mechanism", help="核心：实现机制")] = "",
+    assumptions: Annotated[str, typer.Option("--assumptions", help="可选：前提假设")] = "",
+    boundaries: Annotated[str, typer.Option("--boundaries", help="可选：失效边界")] = "",
+    conclusion: Annotated[str, typer.Option("--conclusion", "-c", help="可选：补充结论")] = "",
+    notes_summary: Annotated[str, typer.Option("--notes-summary", help="写入 notes.md 提炼总结区的 Markdown")] = "",
+    card: Annotated[Optional[list[str]], typer.Option("--card", help="复习卡 'idea::问题？::答案' 或 'structure::问题？::答案'")] = None,
+    heptabase_card_id: Annotated[Optional[str], typer.Option("--heptabase-card-id", help="已绑定的 Heptabase 卡片 UUID")] = None,
+    heptabase_whiteboard_id: Annotated[Optional[str], typer.Option("--heptabase-whiteboard-id", help="Heptabase 白板 UUID")] = None,
+) -> dict[str, Any]:
+    """一键收尾：写入 notes.md 总结 + 建 FSRS 卡片 + 标记通关 + 返回 Heptabase 载荷。"""
+    from augment import workflow
+
+    parsed_cards: list[tuple[CardType, str, str]] = []
+    for raw in card or []:
+        parts = raw.split("::")
+        if len(parts) != 3:
+            raise ValueError(f"--card 格式错误，应为 'idea::问题？::答案' 或 'structure::问题？::答案'：{raw}")
+        ctype_raw, q_text, a_text = (p.strip() for p in parts)
         try:
-            deleted, removed_ids = workflow.delete_node(db, quest_ref, recursive=recursive)
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
-        typer.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "deleted_id": deleted.id,
-                    "removed_ids": removed_ids,
-                    "notes_preserved": True,
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
+            ctype = CardType(ctype_raw.lower())
+        except ValueError as exc:
+            raise ValueError(f"不支持的卡片类型 '{ctype_raw}'（仅支持 idea / structure）") from exc
+        parsed_cards.append((ctype, q_text, a_text))
+
+    with _open_db() as db:
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            from augment.herdr import flush_notes_in_herdr
+
+            target_quest = db.resolve_quest(quest_ref)
+            flush_notes_in_herdr(target_quest.id)
+        return workflow.finish_quest(
+            db,
+            quest_ref,
+            motivation=motivation,
+            mechanism=mechanism,
+            assumptions=assumptions,
+            boundaries=boundaries,
+            conclusion=conclusion,
+            notes_summary=notes_summary,
+            cards=parsed_cards,
+            heptabase_card_id=heptabase_card_id,
+            heptabase_whiteboard_id=heptabase_whiteboard_id,
         )
 
 
+@api_app.command("link-heptabase")
+@_api_json
+def api_link_heptabase(
+    quest_ref: Annotated[str, typer.Argument(help="课题 ID")],
+    card_id: Annotated[str, typer.Option("--card-id", help="Heptabase 笔记卡 UUID")],
+    whiteboard_id: Annotated[Optional[str], typer.Option("--whiteboard-id", help="Heptabase 白板 UUID")] = None,
+) -> dict[str, Any]:
+    """绑定课题与已同步的 Heptabase 笔记卡 ID。"""
+    from augment import workflow
+
+    with _open_db() as db:
+        updated = workflow.link_heptabase(db, quest_ref, card_id, whiteboard_id=whiteboard_id)
+        return {"ok": True, "quest": updated.model_dump()}
+
+
 @api_app.command("due")
-def api_due(limit: Annotated[int, typer.Option("--limit", help="返回数量上限")] = 50) -> None:
+@_api_json
+def api_due(limit: Annotated[int, typer.Option("--limit", help="返回数量上限")] = 50) -> dict[str, Any]:
     """返回到期卡片列表与 FSRS 间隔预览。"""
     from augment.fsrs import preview_ratings
 
@@ -966,62 +822,107 @@ def api_due(limit: Annotated[int, typer.Option("--limit", help="返回数量上�
                     "consecutive_again": card.consecutive_again,
                     "due_at": card.due_at,
                     "previews": [
-                        {
-                            "rating": p.rating,
-                            "label": p.label,
-                            "interval": p.interval_text,
-                            "next_due": p.next_due,
-                        }
+                        {"rating": p.rating, "label": p.label, "interval": p.interval_text, "next_due": p.next_due}
                         for p in previews
                     ],
                 }
             )
-        typer.echo(
-            json.dumps(
-                {
-                    "due_count": len(items),
-                    "reviews_today": db.count_reviews_today(),
-                    "cards": items,
-                },
-                ensure_ascii=False,
-            )
-        )
+        return {"due_count": len(items), "reviews_today": db.count_reviews_today(), "cards": items}
 
 
 @api_app.command("rate")
+@_api_json
 def api_rate(
     card_id: Annotated[str, typer.Argument(help="卡片 ID")],
     rating: Annotated[int, typer.Argument(help="评分 1 到 4")],
     duration_ms: Annotated[Optional[int], typer.Option("--duration-ms", help="耗时毫秒")] = None,
-) -> None:
+) -> dict[str, Any]:
     """提交卡片 FSRS 评分。"""
     from augment import workflow
     from augment.fsrs import format_interval
 
     with _open_db() as db:
-        try:
-            updated, log = workflow.review_card(db, card_id, rating, duration_ms=duration_ms)
-        except (KeyError, ValueError) as exc:
-            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
-            raise typer.Exit(1) from exc
+        updated, log = workflow.review_card(db, card_id, rating, duration_ms=duration_ms)
         delta = (parse_iso_utc(updated.due_at) - utc_now()).total_seconds()
-        typer.echo(
-            json.dumps(
-                {
-                    "ok": True,
-                    "card_id": updated.id,
-                    "quest_id": updated.quest_id,
-                    "rating": log.rating,
-                    "consecutive_again": updated.consecutive_again,
-                    "needs_rework": updated.consecutive_again >= 2,
-                    "next_due": updated.due_at,
-                    "next_interval": format_interval(delta),
-                    "remaining_due": len(db.list_due_cards()),
-                    "reviews_today": db.count_reviews_today(),
-                },
-                ensure_ascii=False,
-            )
-        )
+        return {
+            "ok": True,
+            "card_id": updated.id,
+            "quest_id": updated.quest_id,
+            "rating": log.rating,
+            "consecutive_again": updated.consecutive_again,
+            "needs_rework": updated.consecutive_again >= 2,
+            "next_due": updated.due_at,
+            "next_interval": format_interval(delta),
+            "remaining_due": len(db.list_due_cards()),
+            "reviews_today": db.count_reviews_today(),
+        }
+
+
+@api_app.command("suggest-parent")
+@_api_json
+def api_suggest_parent(
+    question: Annotated[str, typer.Argument(help="新课题核心问题")],
+    model: Annotated[Optional[str], typer.Option("--model", help="模型名称（可选）")] = None,
+) -> Any:
+    """推荐最适合挂载的 1–3 个父节点（离线自动回退本地匹配）。"""
+    from augment.ai import suggest_parent
+
+    with _open_db() as db:
+        return suggest_parent(db, question, model=model)
+
+
+@api_app.command("state")
+@_api_json
+def api_state() -> Any:
+    """输出 ui_state.json 快照并同步落盘（Mod 首次定位数据目录与调试用）。"""
+    with _open_db() as db:
+        return export_ui_state(db)
+
+
+@api_app.command("theme")
+@_api_json
+def api_theme(
+    mode: Annotated[Optional[str], typer.Argument(help="主题模式：light / dark / toggle；留空查询当前外观")] = None,
+) -> dict[str, Any]:
+    """查看或一键切换 Augment 黑白双主题（同步更新 Herdr 与运行中的 Emacs）。"""
+    from augment.coach import detect_herdr_appearance
+    from augment.herdr import switch_herdr_theme
+
+    if mode is None:
+        current = detect_herdr_appearance()
+        return {
+            "ok": True,
+            "appearance": current,
+            "theme": "augment-light" if current == "light" else "augment-dark",
+        }
+    return switch_herdr_theme(mode)
+
+
+@api_app.command("bind-session")
+@_api_json
+def api_bind_session(
+    quest_ref: Annotated[Optional[str], typer.Argument(help="课题 ID；留空取当前待绑定课题")] = None,
+    agent: Annotated[Optional[str], typer.Option("--agent", help="Coach Agent 名称")] = None,
+    session_id: Annotated[Optional[str], typer.Option("--session-id", help="显式指定会话 ID")] = None,
+) -> dict[str, Any]:
+    """捕获或绑定课题与 Coach CLI 会话 ID。"""
+    from augment.coach import normalize_agent_name
+    from augment.herdr import capture_pending_coach_session
+
+    with _open_db() as db:
+        chosen_agent = normalize_agent_name(agent or db.get_coach_agent())
+        if session_id:
+            if not quest_ref:
+                raise ValueError("指定 --session-id 时必须提供课题 ID。")
+            quest = db.resolve_quest(quest_ref)
+            with db.unit_of_work():
+                db.set_quest_session(quest.id, chosen_agent, session_id)
+            return {"ok": True, "quest_id": quest.id, "agent": chosen_agent, "session_id": session_id}
+        qid = db.resolve_quest(quest_ref).id if quest_ref else None
+        captured = capture_pending_coach_session(db, quest_id=qid)
+        if captured:
+            export_ui_state(db)
+        return {"ok": True, "quest_id": qid, "agent": chosen_agent, "session_id": captured}
 
 
 if __name__ == "__main__":

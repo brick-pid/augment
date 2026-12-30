@@ -32,13 +32,6 @@ export function joinPath(dir, name) {
   return dir.replace(/[\\/]+$/, "") + sep + name;
 }
 
-export function defaultDataDir(homeDir, platform) {
-  if (platform === "windows") {
-    return joinPath(joinPath(joinPath(homeDir, "AppData"), "Local"), "augment");
-  }
-  return joinPath(joinPath(joinPath(homeDir, ".local"), "share"), "augment");
-}
-
 export function batchTouchesSnapshot(paths, dir) {
   if (!Array.isArray(paths) || paths.length === 0) return false;
   const normDir = dir.replace(/[\\/]+$/, "").toLowerCase();

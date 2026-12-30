@@ -13,7 +13,7 @@ from pathlib import Path
 from augment.db import AugmentDB, _live_study_seconds
 from augment.models import Quest, QuestStatus, utc_now
 from augment.paths import quest_dir, quests_root
-from augment.workspace import STATUS_ZH
+from augment.platform import posix_shell, windows_shell
 
 SUPPORTED_AGENTS = ("agy", "claude", "codex", "pi", "gemini")
 
@@ -28,15 +28,6 @@ AGENT_INSTRUCTION_FILES: dict[str, str] = {
     "claude": "CLAUDE.md",
     "codex": "AGENTS.md",
     "pi": "AGENTS.md",
-}
-
-# Single Agent -> (binary, pre-prompt flags) table shared across macOS and Windows.
-AGENT_COMMAND_SPECS: dict[str, tuple[str, tuple[str, ...]]] = {
-    "agy": ("agy", ("-i",)),
-    "gemini": ("gemini", ("-i",)),
-    "claude": ("claude", ()),
-    "codex": ("codex", ("--no-daemon",)),
-    "pi": ("pi", ()),
 }
 
 
@@ -68,200 +59,100 @@ def pick_default_agent() -> str:
     return available[0] if available else "agy"
 
 
-def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
-    """Build Coach workspace instructions (motivation + mechanism core, optional follow-ups, refs, rework)."""
-    ancestors = db.get_ancestors(quest.id)
-    children = db.get_children(quest.id)
-    cards = db.list_cards(quest_id=quest.id)
-    rework_cards = [c for c in cards if c.consecutive_again >= 2]
-    study_mins = _live_study_seconds(quest, utc_now()) // 60
-    qdir = quest_dir(quest.id, db.home)
+def render_coach_instructions() -> str:
+    """Render static shared Coach instructions written once to `<augment_home>/quests/AGENTS.md`.
 
-    ancestor_lines = (
-        "\n".join(f"  - `{a.id}` **{a.title}**：{a.question}" for a in ancestors)
-        if ancestors
-        else "  - 无父题"
-    )
-    if children:
-        children_lines = "\n".join(
-            f"  - `{c.id}` **{c.title}** [{STATUS_ZH.get(c.status, c.status.value)}]"
-            + (f" — 结论：{c.conclusion}" if c.conclusion else f" — 问题：{c.question}")
-            for c in children
-        )
-    else:
-        children_lines = "  - 暂无子题"
+    Dynamic quest context is pulled on demand via `augment _api get <quest_id>`, and the command
+    reference is auto-generated from Typer's `_api` registry so docs never drift.
+    """
+    from augment.cli_docs import render_api_command_docs
 
-    if cards:
-        cards_lines = "\n".join(
-            f"  - `{c.id}` [{'思想卡' if c.card_type.value == 'idea' else '结构卡'}]"
-            + (f" [需回炉: 连续重来 {c.consecutive_again} 次]" if c.consecutive_again >= 2 else "")
-            + f" 问：{c.question} | 答：{c.answer}"
-            for c in cards
-        )
-    else:
-        cards_lines = "  - 尚未提炼卡片"
-
-    if quest.refs:
-        refs_lines = "\n".join(f"  - {r.title}: {r.url}" for r in quest.refs)
-    else:
-        refs_lines = "  - 无内置参考链接"
-
-    rework_section = ""
-    if rework_cards:
-        items = "\n".join(f"  - `{c.id}` 问：{c.question}（连续重来 {c.consecutive_again} 次）" for c in rework_cards)
-        rework_section = f"\n### 待回炉卡片\n{items}\n"
-
-    duration_hint = ""
-    if not quest.is_done and study_mins >= 30:
-        duration_hint = (
-            f"\n### 提示\n当前课题已累计学习 {study_mins} 分钟，如觉得范围偏大，可顺便提议按需拆成 2–4 个小子题。\n"
-        )
-
-    return f"""# Augment 课题上下文
+    cmd_docs = render_api_command_docs(("查", "拆题 / 合并 / 收尾"))
+    return f"""# Augment Coach 协作指南
 
 你是用户在 **Augment** 中的研究对话 Agent，采用**基于具体场景/例子的苏格拉底式引导**与用户一起把当前课题想透，同时保持自然对话感，不要套用僵硬的考试流程。
 
-## 协作方式
+## 1. 上下文按需拉取
+
+- 开场时请根据开场白中的 `<quest_id>` 运行 `augment _api get <quest_id>` 获取当前课题的完整实时上下文（核心问题、父题路径、参考资料、子题进度、已提炼卡片、回炉提醒、累计时长与已绑定的 Heptabase 卡片 ID），并读取该课题的 `notes.md`。
+
+## 2. 协作方式
 
 1. **场景驱动的循循善诱（带 case 引导，不纯提问、不急着剧透结论）**：
    - 讨论新观点或推进核心推导时，**先不要直接抛出完整结论和答案**，也**不要干巴巴地纯抛抽象反问或一次连发多个问题**。
    - 优先结合一个**具体场景、真实 case、反例或对比例子**铺好上下文，再抛出 **1 个聚焦的问题**引导用户自己做出判断或推导；每次根据用户的回答顺势拆解、肯定到位的地方，再递进到下一个关键节点。
    - 如果用户明确要求直接解释某个概念、查资料、看背景或写实验代码，痛快给出清晰直接的回答，不要硬憋着不说。
 2. **`notes.md` 与写操作边界**：
-   - 可随时读取当前课题的笔记文件 `{qdir / "notes.md"}`（尤其是里面的工作锚点、核心概念与资料导读）来构造贴近实际的 case；平时讨论不要擅自改写该 `notes.md`，仅在用户要求写总结或收尾时写入（务必保留用户已手写的内容）。
-   - 调用会修改状态的 `augment _coach` 命令前先征得用户确认；**唯独当用户明确说「学会了 / 懂了 / 提炼总结 / 帮我总结 / 收尾」时，视为已授权一键收尾（无需二次确认）**：
-     1. 调用 `augment _coach finish {quest.id}`，把核心总结（重点围绕动机与实现机制，假设/边界如聊到可顺带记录）安全写入 `{qdir / "notes.md"}`、可选生成 1–2 张核心复习卡（严格 1 个问号、答案 ≤ 120 字）、标记本节完成，并拿到 `heptabase_sync` 载荷。
-     2. 若当前会话可用 `heptabase-mcp`，直接用返回的 `heptabase_sync` 同步为 1 张 Heptabase 笔记卡（首次同步先 `read_space_instructions` → `create_object(objectType="card")` → `place_whiteboard_objects(destination={{"type": "auto"}})` → `augment _coach link-heptabase {quest.id} --card-id <id> --whiteboard-id <wb_id>`；已有卡片 ID 时先 `read_object` 再 `edit_note_card_content` 原地更新；未挂载则跳过）。
+   - 可随时读取当前课题的 `notes.md` 来构造贴近实际的 case；平时讨论不要擅自改写 `notes.md`，仅在用户要求写总结或收尾时写入（务必保留用户已手写的内容）。
+   - 调用会修改状态的内部命令前先征得用户确认；**唯独当用户明确说「学会了 / 懂了 / 提炼总结 / 帮我总结 / 收尾」时，视为已授权一键收尾（无需二次确认）**：
+     1. 调用 `augment _api finish <quest_id>`，把核心总结（重点围绕动机与实现机制，假设/边界如聊到可顺带记录）安全写入 `notes.md`、可选生成 1–2 张核心复习卡（严格 1 个问号、答案 ≤ 120 字）、标记本节完成，并拿到 `heptabase_sync` 载荷。
+     2. 若当前会话可用 `heptabase-mcp`，直接用返回的 `heptabase_sync` 同步为 1 张 Heptabase 笔记卡：
+        - 首次同步（`card_id` 为空）：`read_space_instructions` → `create_object(objectType="card")` → `place_whiteboard_objects(destination={{"type": "auto"}})` → `augment _api link-heptabase <quest_id> --card-id <id> --whiteboard-id <wb_id>`；
+        - 已有 `card_id`：先 `read_object` 再 `edit_note_card_content` 原地更新，绝不重复建卡；未挂载则跳过。
 
-## 当前课题
+## 3. 内部命令（自动生成自 `augment _api`）
 
-- **课题 ID**: `{quest.id}`
-- **标题**: {quest.title}
-- **状态**: {STATUS_ZH.get(quest.status, quest.status.value)} (`{quest.status.value}`)
-- **累计时长**: {study_mins} 分钟
-- **Heptabase 卡片 ID**: {f"`{quest.heptabase_card_id}`" + (f"（白板 `{quest.heptabase_whiteboard_id}`）" if quest.heptabase_whiteboard_id else "") if quest.heptabase_card_id else "尚未同步"}
-- **核心问题**: {quest.question}
-- **当前结论**: {quest.conclusion or "尚未形成"}
-- **课题目录**: `{qdir}`（含 `quest.md`、`notes.md`、`lab/`）
-- **课题笔记**: `{qdir / "notes.md"}`
-{rework_section}{duration_hint}
-### 父题路径
-{ancestor_lines}
-
-### 参考资料
-{refs_lines}
-
-### 子题状态
-{children_lines}
-
-### 已提炼卡片
-{cards_lines}
-
-## 可选内部命令（仅在用户需要时调用）
-
-- **一键收尾**（写 `notes.md` 总结 + 建 FSRS 卡片 + 标记通关 + 返回 Heptabase 同步载荷）：
-  ```bash
-  augment _coach finish {quest.id} \\
-    --motivation "核心设计动机" \\
-    --mechanism "核心实现机制" \\
-    --notes-summary "写入 notes.md 的精炼总结" \\
-    --card "idea::只问一件事的问题？::不超过120字的简明结论"
-  ```
-- **其他按需命令**：
-  - 查看状态：`augment _api get {quest.id}`
-  - 拆成 2–4 个子题：`augment _coach split {quest.id} --sub "标题1::问题1" --sub "标题2::问题2"`
-  - 子题全通关后合并：`augment _coach merge {quest.id} --synthesis "合并结论"`
-  - 绑定 Heptabase 卡片：`augment _coach link-heptabase {quest.id} --card-id "<card_uuid>" --whiteboard-id "<wb_uuid>"`
+{cmd_docs}
 """
 
 
-def sync_coach_instructions(
-    db: AugmentDB,
-    quest: Quest,
-    *,
-    agent: str | None = None,
-    sync_workspace_root: bool | None = None,
-) -> Path:
-    """Write Coach instructions into the quest folder and (for the active quest) the shared quests root.
+def ensure_shared_coach_instructions(home: Path, *, agent: str = "agy") -> Path:
+    """Write the single static instruction file to `<home>/quests/<AGENTS|CLAUDE|GEMINI>.md` if changed.
 
-    Keeping a single shared `quests/` workspace root for Coach lets the user trust ONE folder once
-    in `agy` / `claude` / `codex` instead of re-trusting every individual quest subdirectory.
+    No per-quest `AGENTS.md` files are generated; keeping one static shared `quests/` root lets
+    the user trust a single folder once and eliminates write amplification.
     """
-    chosen = normalize_agent_name(agent or db.get_coach_agent())
+    chosen = normalize_agent_name(agent)
     filename = AGENT_INSTRUCTION_FILES.get(chosen, "AGENTS.md")
-    content = render_coach_instructions(db, quest)
-    qdir = quest_dir(quest.id, db.home)
-    qdir.mkdir(parents=True, exist_ok=True)
-    target = qdir / filename
-    target.write_text(content, encoding="utf-8")
-
-    should_sync_root = (
-        sync_workspace_root
-        if sync_workspace_root is not None
-        else db.get_current_quest_id() == quest.id
-    )
-    if should_sync_root:
-        root = quests_root(db.home)
-        root.mkdir(parents=True, exist_ok=True)
-        (root / filename).write_text(content, encoding="utf-8")
+    content = render_coach_instructions()
+    root = quests_root(home)
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / filename
+    if not target.is_file() or target.read_text(encoding="utf-8") != content:
+        target.write_text(content, encoding="utf-8")
     return target
 
 
 def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
-    """Build a concise case-anchored Socratic opening prompt."""
+    """Build a concise case-anchored Socratic opening prompt that pulls live context via `_api get`."""
     children = db.get_children(quest.id)
     rework_cards = db.list_rework_cards(quest_id=quest.id)
     study_mins = _live_study_seconds(quest, utc_now()) // 60
     notes_path = quest_dir(quest.id, db.home) / "notes.md"
+    ctx_cue = f"请先运行 `augment _api get {quest.id}` 获取课题上下文并读一下 `{notes_path}`"
 
     if rework_cards:
         first = rework_cards[0]
         return (
-            f"当前课题是「{quest.title}」(`{quest.id}`)，卡片 `{first.id}` 需要回炉复习（问题：{first.question}）。"
-            f"请先读一下 `{notes_path}`，用一个具体场景或反例引出这个薄弱点，再抛出 1 个聚焦问题带我重新想通，不要急着直接给答案。"
+            f"课题「{quest.title}」({quest.id})：卡片 `{first.id}` 需要回炉复习（问题：{first.question}）。"
+            f"{ctx_cue}，用一个具体场景或反例引出这个薄弱点，再抛出 1 个聚焦问题带我重新想通，不要急着直接给答案。"
         )
     if quest.status == QuestStatus.READY and children:
-        done_summary = "；".join(
-            f"{c.title}：{c.conclusion or '已通关'}" for c in children
-        )
+        done_summary = "；".join(f"{c.title}：{c.conclusion or '已通关'}" for c in children)
         return (
-            f"课题「{quest.title}」(`{quest.id}`) 的子题已全部完成（{done_summary}），父题核心问题是：{quest.question}。"
-            f"请先看下 `{notes_path}`，给一个具体场景，引导我把这些子题结论自己串回父题做合并复盘。"
+            f"课题「{quest.title}」({quest.id}) 的子题已全部完成（{done_summary}），父题核心问题是：{quest.question}。"
+            f"{ctx_cue}，给一个具体场景，引导我把这些子题结论自己串回父题做合并复盘。"
         )
     if quest.status == QuestStatus.SPLIT and children:
         pending = [c for c in children if not c.is_done]
         pending_text = "、".join(f"`{c.id}` {c.title}" for c in pending)
         return (
-            f"继续课题「{quest.title}」(`{quest.id}`)，目前未完成的子题有：{pending_text}。"
-            f"请先读一下 `{notes_path}`，简单同步下背景，问我想先从哪个子题切入。"
+            f"课题「{quest.title}」({quest.id})：继续推进，目前未完成的子题有：{pending_text}。"
+            f"{ctx_cue}，简单同步下背景，问我想先从哪个子题切入。"
         )
     if not quest.is_done and study_mins >= 30:
         return (
-            f"继续聊课题「{quest.title}」(`{quest.id}`)：{quest.question}（已累计学习 {study_mins} 分钟）。"
-            f"请先读一下 `{notes_path}`，结合一个具体场景或例子循循善诱带我接着推进；如果范围偏大也可以提议拆题。"
+            f"课题「{quest.title}」({quest.id})：{quest.question}（已累计学习 {study_mins} 分钟）。"
+            f"{ctx_cue}，结合一个具体场景或例子循循善诱带我接着推进；如果范围偏大也可以提议拆题。"
         )
     return (
-        f"我们来聊课题「{quest.title}」(`{quest.id}`)：{quest.question}。"
-        f"请先读一下 `{notes_path}` 了解背景，用 2–3 句话结合一个具体场景或真实 case 开场，抛出 1 个聚焦问题引导我先讲直觉（不要纯抛抽象问题，也先别直接剧透结论）。"
+        f"课题「{quest.title}」({quest.id})：{quest.question}。"
+        f"{ctx_cue}，用 2–3 句话结合一个具体场景或真实 case 开场，抛出 1 个聚焦问题引导我先讲直觉（不要纯抛抽象问题，也先别直接剧透结论）。"
     )
 
 
 def _ps_quote(text: str) -> str:
     return "'" + text.replace("'", "''") + "'"
-
-
-def _posix_shell() -> str:
-    user_shell = os.environ.get("SHELL", "")
-    if user_shell and Path(user_shell).name in {"zsh", "bash"} and Path(user_shell).is_file():
-        return user_shell
-    for candidate in ("/bin/zsh", "/bin/bash", "/bin/sh"):
-        if Path(candidate).is_file():
-            return candidate
-    return "sh"
-
-
-def _windows_shell() -> str:
-    return "pwsh" if shutil.which("pwsh") else "powershell"
 
 
 def _unix_env_prefix(home: Path) -> str:
@@ -276,88 +167,32 @@ def _windows_env_prefix(home: Path) -> str:
     return ""
 
 
-def _agent_arg_tokens(
-    chosen: str,
-    opening: str,
-    *,
-    resume_session_id: str | None = None,
-    new_session_id: str | None = None,
-) -> tuple[str, list[str]]:
-    """Build (binary_name, args_list) from AGENT_COMMAND_SPECS for new or resumed sessions."""
-    binary, flags = AGENT_COMMAND_SPECS.get(chosen, (chosen, ()))
-    if resume_session_id:
-        if chosen in {"agy", "claude", "gemini"}:
-            return binary, ["--resume", resume_session_id]
-        if chosen == "pi":
-            return binary, ["--session", resume_session_id]
-        if chosen == "codex":
-            if resume_session_id == "last":
-                return binary, ["resume", "--last"]
-            return binary, ["resume", resume_session_id]
-        return binary, ["--resume", resume_session_id]
-
-    args = list(flags)
-    if new_session_id and chosen in {"claude", "pi"}:
-        args.extend(["--session-id", new_session_id])
-    args.append(opening)
-    return binary, args
-
-
-def _resolve_agent_binary(binary: str, chosen: str, *, platform: str) -> str:
-    if not platform.startswith("win") and chosen == "agy":
-        local_agy = Path.home() / ".local" / "bin" / "agy"
-        if local_agy.exists():
-            return str(local_agy)
-    return binary
-
-
 def build_coach_argv(
-    db: AugmentDB,
-    quest: Quest,
-    *,
     agent: str | None = None,
-    platform: str | None = None,
+    *,
     resume_session_id: str | None = None,
     new_session_id: str | None = None,
 ) -> list[str]:
-    """Build macOS or Windows command argv to start or resume the interactive Coach agent inside hc."""
-    plat = (platform or sys.platform).lower()
-    chosen = normalize_agent_name(agent or db.get_coach_agent())
-    opening = build_opening_prompt(db, quest)
-    raw_bin, args = _agent_arg_tokens(
-        chosen,
-        opening,
-        resume_session_id=resume_session_id,
-        new_session_id=new_session_id,
-    )
-    binary = _resolve_agent_binary(raw_bin, chosen, platform=plat)
-    post_bind = chosen == "agy" and not resume_session_id
+    """Build direct cross-platform argv for Herdr `terminal.open` (no shell wrapping or quoting).
 
-    if plat.startswith("win"):
-        ps = _windows_shell()
-        prefix = _windows_env_prefix(db.home)
-        bin_token = binary if binary in AGENT_COMMAND_SPECS else _ps_quote(binary)
-        quoted_args = [a if a.startswith("-") or a == "resume" else _ps_quote(a) for a in args]
-        invoke = f"& {bin_token} {' '.join(quoted_args)}"
-        bind_tail = (
-            f"; augment _api bind-session {_ps_quote(quest.id)} --agent agy 2>$null | Out-Null"
-            if post_bind
-            else ""
-        )
-        return [ps, "-NoExit", "-Command", f"{prefix}{invoke}{bind_tail}"]
+    Herdr loads the login-shell PATH and launches `argv` directly; for new sessions, the opening
+    prompt is delivered via `hc send` after launch rather than interpolated into shell strings.
+    """
+    chosen = normalize_agent_name(agent)
+    if resume_session_id:
+        if chosen == "pi":
+            return ["pi", "--session", resume_session_id]
+        if chosen == "codex":
+            if resume_session_id == "last":
+                return ["codex", "resume", "--last"]
+            return ["codex", "resume", resume_session_id]
+        return [chosen, "--resume", resume_session_id]
 
-    shell = _posix_shell()
-    prefix = _unix_env_prefix(db.home)
-    bin_token = binary if binary == chosen else shlex.quote(binary)
-    quoted_args = [a if a.startswith("-") or a == "resume" else shlex.quote(a) for a in args]
-    run_part = f"{bin_token} {' '.join(quoted_args)}"
-    bind_tail = (
-        f"; augment _api bind-session {shlex.quote(quest.id)} --agent agy >/dev/null 2>&1 || true"
-        if post_bind
-        else ""
-    )
-    exec_tail = f"exec {shlex.quote(shell)} -l" if Path(shell).name in {"zsh", "bash"} else "exec /bin/sh"
-    return [shell, "-lc", f"{prefix}{run_part}{bind_tail}; {exec_tail}"]
+    if chosen == "codex":
+        return ["codex", "--no-daemon"]
+    if new_session_id and chosen in {"claude", "pi"}:
+        return [chosen, "--session-id", new_session_id]
+    return [chosen]
 
 
 def detect_herdr_appearance(target_home: Path | None = None) -> str:
@@ -398,6 +233,7 @@ def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
     return f""";;; emacs-augment.el --- Augment Herdr notes pane integration -*- lexical-binding: t; -*-
 
 (require 'filenotify nil t)
+(require 'server nil t)
 (require 'subr-x nil t)
 
 (defvar augment--herdr-settings-file {settings_lit})
@@ -513,6 +349,17 @@ def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
               (save-silently t))
           (ignore-errors (basic-save-buffer)))))))
 
+(defun augment--save-notes-now ()
+  "Explicitly save all modified file-visiting buffers (called via emacsclient --eval)."
+  (save-some-buffers t)
+  "ok")
+
+(defun augment--save-and-quit ()
+  "Save all modified buffers, then terminate this Emacs pane cleanly (called via emacsclient --eval)."
+  (save-some-buffers t)
+  (run-at-time 0.05 nil #'kill-emacs)
+  "ok")
+
 (defun augment--on-focus-change ()
   "Auto-save notes.md whenever focus leaves Emacs (e.g. clicking into Coach)."
   (when (and (fboundp 'frame-focus-state)
@@ -520,12 +367,15 @@ def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
     (augment--save-notes-silently)))
 
 (defun augment--setup-pane ()
-  "Configure Augment notes pane: auto-save, live reload, Markdown rendering, non-blocking quit, and theme sync."
+  "Configure Augment notes pane: named server, auto-save, live reload, Markdown rendering, and theme sync."
   (setq confirm-kill-emacs nil
         auto-revert-interval 1
         auto-revert-verbose nil
         auto-save-visited-interval 1
         save-silently t)
+  (setq server-name (format "augment-%d" (emacs-pid)))
+  (unless (and (fboundp 'server-running-p) (server-running-p server-name))
+    (ignore-errors (server-start)))
   (setq auto-save-visited-predicate
         (lambda ()
           (and buffer-file-name
@@ -607,7 +457,7 @@ def build_notes_argv(
     configured_editor = (editor or "").strip()
     emacs_helper = ensure_emacs_helper_file(home, herdr_home=herdr_home)
     if plat.startswith("win"):
-        ps = _windows_shell()
+        ps = windows_shell()
         prefix = _windows_env_prefix(home)
         title_line = _ps_quote(f"=== Augment: [{quest.id}] {quest.title} ===")
         hint_line = _ps_quote("退出编辑器后可直接在此运行 lab\\ 下的 Python 实验。")
@@ -619,7 +469,7 @@ def build_notes_argv(
                 "$ed = if ($env:AUGMENT_EDITOR) { $env:AUGMENT_EDITOR } "
                 "elseif ($env:EDITOR) { $env:EDITOR } "
                 "elseif ($env:VISUAL) { $env:VISUAL } "
-                "else { foreach ($c in 'micro','nvim','vim','nano','vi') { if (Get-Command $c -ErrorAction SilentlyContinue) { $c; break } } }; "
+                "else { foreach ($c in 'emacs','micro','nvim','vim','nano','vi') { if (Get-Command $c -ErrorAction SilentlyContinue) { $c; break } } }; "
             )
         )
         script = (
@@ -637,12 +487,12 @@ def build_notes_argv(
             "$baseArgs = if ($edParts.Length -gt 1) { $edParts[1..($edParts.Length-1)] } else { @() }; "
             "& $edParts[0] @($baseArgs + $extraArgs + @('notes.md')); "
             "if ($env:HC_TERMINAL_ID) { hc label $env:HC_TERMINAL_ID 'augment.editor=shell' 2>$null }; "
-            "} else { Get-Content quest.md }; "
+            "} else { Get-Content notes.md }; "
             f"Write-Host ''; Write-Host {title_line}; Write-Host {hint_line}; Get-ChildItem"
         )
         return [ps, "-NoExit", "-Command", script]
 
-    shell = _posix_shell()
+    shell = posix_shell()
     prefix = _unix_env_prefix(home)
     banner = (
         f"printf '\\n=== Augment: [{quest.id}] {quest.title} ===\\n"
@@ -654,7 +504,7 @@ def build_notes_argv(
         else (
             'ed="${AUGMENT_EDITOR:-${EDITOR:-${VISUAL:-}}}"; '
             'if [ -z "$ed" ]; then '
-            'for c in micro nvim vim nano vi; do command -v "$c" >/dev/null 2>&1 && { ed="$c"; break; }; done; '
+            'for c in emacs micro nvim vim nano vi; do command -v "$c" >/dev/null 2>&1 && { ed="$c"; break; }; done; '
             "fi; "
         )
     )
@@ -681,7 +531,7 @@ def build_notes_argv(
         'eval "$ed $ec_tty notes.md"; '
         'else eval "$ed notes.md"; fi; '
         '[ -n "$HC_TERMINAL_ID" ] && [ -n "$hc_bin" ] && "$hc_bin" label "$HC_TERMINAL_ID" "augment.editor=shell" >/dev/null 2>&1 || true; '
-        "else cat quest.md; fi"
+        "else cat notes.md; fi"
     )
     exec_tail = f"exec {shlex.quote(shell)} -l" if Path(shell).name in {"zsh", "bash"} else "exec /bin/sh"
     return [shell, "-lc", f"{prefix}{editor_pick}; {banner}; ls -la; {exec_tail}"]

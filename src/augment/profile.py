@@ -127,26 +127,41 @@ def render_learning_profile(
             lines.append(f"{indent}- [{icon}] `{q.id}` {q.title}")
         lines.append("")
 
+    from augment.cli_docs import render_api_command_docs
+
     lines.extend(
         [
-            "## 6. 外部 Agent 原子 CRUD 接口（正交无重叠，写入后 Herdr 实时刷新）",
+            "## 6. 外部 Agent 统一内部接口（自动生成自 `augment _api`，写入后 Herdr 实时刷新）",
             "",
             "- **原则**：不要直接编辑 `augment.db`、`ui_state.json` 或本文件；写操作前先在对话中向用户说明方案并确认。",
-            "- **查 (`get`)**：`augment _api get [id]`（不传 ID 查整棵树，传 ID 查单节点上下文/子题/卡片；笔记见 `quests/<id>/notes.md`）",
-            "- **增 (`create`)**：`augment _api create \"<标题>\" --kind quest|domain|goal [--question \"<核心问题>\"] [--parent <id>|auto|none] [--ref \"标题::URL\"] [--order N]`",
-            "- **改/移 (`update`)**：`augment _api update <id> [--title \"...\"] [--question \"...\"] [--parent <new_parent>|none] [--kind quest|domain|goal] [--order N] [--ref \"标题::URL\"] [--replace-refs]`",
-            "- **删 (`delete`)**：`augment _api delete <id> [--recursive]`（保留本地 `notes.md` 不物理删盘）",
+            "",
+            render_api_command_docs(("查", "增 / 改 / 删", "拆题 / 合并 / 收尾")),
             "",
         ]
     )
     return "\n".join(lines)
 
 
+_CMD_START = "<!-- augment:commands:start -->"
+_CMD_END = "<!-- augment:commands:end -->"
+
+
+def _inject_generated_commands(template: str) -> str:
+    if _CMD_START not in template or _CMD_END not in template:
+        return template
+    from augment.cli_docs import render_api_command_docs
+
+    block = f"{_CMD_START}\n{render_api_command_docs()}\n{_CMD_END}"
+    pattern = re.compile(re.escape(_CMD_START) + r".*?" + re.escape(_CMD_END), re.DOTALL)
+    return pattern.sub(block, template, count=1)
+
+
 def sync_bridge_skill(home: Path) -> Path | None:
     """Keep SKILL.md synced right beside learning_profile.md inside the Augment data directory."""
-    content = read_bridge_skill_text()
-    if not content:
+    raw = read_bridge_skill_text()
+    if not raw:
         return None
+    content = _inject_generated_commands(raw)
     target = bridge_skill_path(home)
     try:
         if target.is_file() and target.read_text(encoding="utf-8") == content:
