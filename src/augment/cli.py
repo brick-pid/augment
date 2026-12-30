@@ -232,6 +232,7 @@ def cmd_study(
     no_herdr: Annotated[bool, typer.Option("--no-herdr", help="仅准备本地文件，不操作 Herdr 窗口")] = False,
     lab: Annotated[bool, typer.Option("--lab", help="同时在中栏下方打开 lab 终端")] = False,
     agent: Annotated[Optional[str], typer.Option("--agent", help="指定 Coach Agent")] = None,
+    editor: Annotated[Optional[str], typer.Option("--editor", help="指定并记住中栏笔记编辑器（如 emacs / micro / nvim / vim，传 auto 恢复默认）")] = None,
     force: Annotated[bool, typer.Option("--force", "-f", help="Coach 正在回答时强制切换")] = False,
     new_session: Annotated[bool, typer.Option("--new-session", help="忽略已绑定的历史会话，新开 Coach 对话")] = False,
     as_json: Annotated[bool, typer.Option("--json", help="输出 JSON")] = False,
@@ -241,6 +242,9 @@ def cmd_study(
     from augment.herdr import CoachBusyError, HerdrError, NotesSaveError, NotesUnsavedError, open_study_in_herdr
 
     with _open_db() as db:
+        if editor is not None:
+            db.set_notes_editor(editor, sync_ui=False)
+        chosen_editor = db.get_notes_editor()
         try:
             quest = workflow.prepare_study(db, quest_ref, agent=agent)
         except (KeyError, ValueError) as exc:
@@ -255,13 +259,13 @@ def cmd_study(
         if not no_herdr:
             try:
                 launch_info = open_study_in_herdr(
-                    db, quest, agent=agent, open_lab=lab, force=force, new_session=new_session
+                    db, quest, agent=agent, editor=chosen_editor, open_lab=lab, force=force, new_session=new_session
                 )
             except CoachBusyError as exc:
                 if not as_json and sys.stdin.isatty():
                     if typer.confirm("Coach 正在回答，确认中断并切换课题？", default=False):
                         launch_info = open_study_in_herdr(
-                            db, quest, agent=agent, open_lab=lab, force=True, new_session=new_session
+                            db, quest, agent=agent, editor=chosen_editor, open_lab=lab, force=True, new_session=new_session
                         )
                     else:
                         typer.echo("已取消切换。")
@@ -287,7 +291,7 @@ def cmd_study(
                 if not as_json and sys.stdin.isatty():
                     if typer.confirm(f"检测到 {exc.editor} 正在编辑 notes.md，请确认已保存后再继续切换？", default=False):
                         launch_info = open_study_in_herdr(
-                            db, quest, agent=agent, open_lab=lab, force=True, new_session=new_session
+                            db, quest, agent=agent, editor=chosen_editor, open_lab=lab, force=True, new_session=new_session
                         )
                     else:
                         typer.echo("已取消切换。")
@@ -341,6 +345,7 @@ def cmd_study(
             "status": quest.status.value,
             "quest_dir": str(qdir),
             "coach_agent": db.get_coach_agent(),
+            "notes_editor": chosen_editor or "auto",
             "herdr": (
                 {
                     "space_id": launch_info.space_id,
@@ -814,6 +819,19 @@ def api_state() -> None:
     with _open_db() as db:
         db.export_ui_state()
         typer.echo(db.build_ui_state().model_dump_json())
+
+
+@api_app.command("editor")
+def api_editor(
+    name: Annotated[Optional[str], typer.Argument(help="编辑器命令（如 emacs / micro / nvim / vim，传 auto 恢复默认）；留空查询当前设置")] = None,
+) -> None:
+    """查看或设置中栏 notes.md 默认编辑器。"""
+    with _open_db() as db:
+        if name is not None:
+            saved = db.set_notes_editor(name, sync_ui=True)
+            typer.echo(json.dumps({"ok": True, "notes_editor": saved or "auto"}, ensure_ascii=False))
+            return
+        typer.echo(json.dumps({"ok": True, "notes_editor": db.get_notes_editor() or "auto"}, ensure_ascii=False))
 
 
 @api_app.command("suggest-parent")

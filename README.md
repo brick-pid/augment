@@ -43,7 +43,7 @@ uv run pytest -v
 | :--- | :--- |
 | `augment` | 显示当前状态、今日建议、到期卡片与课题树 |
 | `augment add "问题..." [--parent id] [--auto] [--goal]` | 添加课题或顶层长期目标；不指定父节点时支持 AI 智能推荐 |
-| `augment study [id] [--lab] [--agent ...]` | 切入 Herdr 单练功房学习；不带 id 继续上次 |
+| `augment study [id] [--lab] [--agent ...] [--editor ...]` | 切入 Herdr 单练功房学习；不带 id 继续上次；`--editor` 可切换并记住中栏编辑器（如 `emacs`、`micro`、`nvim`、`vim`） |
 | `augment review [--minutes 2]` | 复习到期卡片（FSRS 调度，默认 2 分钟） |
 
 拆题、讲回去检验、合并回父题、提炼卡片与搁置/恢复都在和 Coach 的对话里完成，由 Coach 在你确认后调用内部接口更新状态。
@@ -74,7 +74,7 @@ flowchart TD
 - **课题与 Coach 会话绑定**：每个课题自动绑定对应的 Coach CLI 会话 ID（`agy` 自动捕获并 `--resume <id>`，`claude`/`pi`/`gemini`/`codex` 均支持恢复）。完成并跳到下一题后，以后双击历史课题会直接恢复原来的对话接着聊；如需全新对话，可点左下角「新开」或传 `--new-session`。
 - **自然对话一键收尾（极简无多余按钮）**：在右栏与 Coach 聊懂后，直接对 Coach 说一句「**学会了，提炼总结**」，Coach 即一次性把核心动机与实现机制总结写入中栏 `notes.md`（保留手写内容，Vim 自动 `autoread` 实时刷新）、提炼 1–2 张复习卡片存入 FSRS 库、标记本节 `✓ 已通关`，并在 `heptabase-mcp` 可用时同步到 Heptabase；左栏只保留最干净的状态与课题切换入口。
 - **可选 Heptabase 同步（零侵入）**：若你的 Coach CLI（如 `agy` / `claude`）已配置 `heptabase-mcp`，在对话中让 Coach 提炼总结时会自动将本课题整理成 1 张 Heptabase 笔记卡（含动机、实现机制与核心问答），按你 Heptabase 里的 Space Instructions 放入最匹配的 `Topics` 子白板并记录卡片 ID；后续补充讨论再提炼总结会原地更新原卡，不会重复建卡。未配置 Heptabase MCP 时自动跳过。
-- **单练功房与笔记保护**：Augment 空间全局只保留一个「练功房」Tab（切换课题时不关闭 Tab，仅替换内部窗格）和最多一个存活的 Coach 进程。切换或完成前自动为 `vim`/`nvim` 保存未存盘的 `notes.md`；遇到其它编辑器则弹窗确认，保存失败或取消时中止操作。
+- **单练功房与笔记保护**：Augment 空间全局只保留一个「练功房」Tab（切换课题时不关闭 Tab，仅替换内部窗格）和最多一个存活的 Coach 进程。中栏编辑器默认自动选择 `micro`/`nvim`/`vim`/`nano`/`vi`，也可通过 `augment study --editor emacs`（或 `AUGMENT_EDITOR` / `$EDITOR`）切换为 **Emacs**（终端 `-nw` 模式，自动启用 `global-auto-revert-mode` 实时同步 Coach 总结）。切换或完成前自动为 `emacs`/`emacsclient`/`micro`/`vim`/`nvim` 安全保存并退出未存盘的 `notes.md`；遇到其它编辑器则弹窗确认，保存失败或取消时中止操作。
 - **Coach 行为约束**：Coach 默认使用 Auto 模式，执行任何 `augment _coach` 写命令前必须先列出拟变更内容并等待用户确认；平时讨论不乱改 `notes.md`，仅在用户要求收尾时协助起草总结。
 - **六态状态机**：`todo`（未开始）→ `active`（学习中）→ `split`（已拆题）→ `ready`（待合并，子题全部通关时系统自动计算）→ `done`（已通关），以及 `parked`（已搁置）。根课题与能力域初始状态为 `split`，命令行 `study` 拒绝直接启动分组节点。
 - **核心双维讲回去检验**：通关聚焦「动机（Motivation）」与「实现机制（Mechanism）」两项核心，保持互动探讨而不强迫一次性背诵长总结；假设与边界留作可选 follow-up 追问。

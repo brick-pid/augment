@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -400,34 +402,115 @@ def build_coach_argv(
     return [shell, "-lc", f"{prefix}{run_part}{bind_tail}; {exec_tail}"]
 
 
+def detect_herdr_appearance(target_home: Path | None = None) -> str:
+    """Read Herdr's configured appearance ('dark' or 'light') from settings.json; default 'dark'."""
+    from augment.paths import herdr_app_home
+
+    settings_path = (target_home or herdr_app_home()) / "settings.json"
+    try:
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+        val = str(data.get("appearance") or "").strip().lower()
+        if val in {"dark", "light"}:
+            return val
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return "dark"
+
+
+def build_emacs_startup_elisp(*, appearance: str = "dark", theme_override: str | None = None) -> str:
+    """Build quote-free startup Elisp for terminal Emacs in the Augment notes pane.
+
+    - Disables `confirm-kill-emacs` for this pane only so switching quests saves & exits cleanly.
+    - Enables 1s `global-auto-revert-mode` so Coach wrap-up summaries reload live.
+    - Syncs terminal theme with Herdr's dark/light appearance (`modus-vivendi` / `modus-operandi`)
+      and clears default/gutter backgrounds to `unspecified-bg` so Emacs blends seamlessly into Herdr.
+    - Collapses any Emacs 31+ `*Warnings*` popup window without discarding the buffer.
+    """
+    override = (theme_override if theme_override is not None else os.environ.get("AUGMENT_EMACS_THEME", "")).strip()
+    if override.lower() in {"none", "keep", "off"}:
+        theme_forms = ""
+    else:
+        theme_sym = override if override and re.fullmatch(r"[A-Za-z0-9_-]+", override) else (
+            "modus-operandi" if appearance == "light" else "modus-vivendi"
+        )
+        theme_forms = (
+            "(mapc (function disable-theme) custom-enabled-themes) "
+            f"(ignore-errors (load-theme (quote {theme_sym}) t)) "
+            "(ignore-errors (set-face-background (quote default) (symbol-name (quote unspecified-bg)))) "
+            "(ignore-errors (set-face-background (quote line-number) (symbol-name (quote unspecified-bg)))) "
+            "(ignore-errors (set-face-background (quote fringe) (symbol-name (quote unspecified-bg)))) "
+        )
+
+    return (
+        "(progn "
+        "(setq confirm-kill-emacs nil auto-revert-interval 1 auto-revert-verbose nil) "
+        "(global-auto-revert-mode 1) "
+        "(add-hook (quote emacs-startup-hook) "
+        "(lambda () "
+        "(setq confirm-kill-emacs nil auto-revert-interval 1 auto-revert-verbose nil) "
+        "(global-auto-revert-mode 1) "
+        f"{theme_forms}"
+        "(ignore-errors (delete-windows-on (symbol-name (quote *Warnings*)))))))"
+    )
+
+
+_EMACS_STARTUP_ELISP = build_emacs_startup_elisp(appearance="dark", theme_override="")
+
+
 def build_notes_argv(
     quest: Quest,
     home: Path,
     *,
+    editor: str | None = None,
+    appearance: str | None = None,
     platform: str | None = None,
 ) -> list[str]:
-    """Build macOS or Windows command argv for the middle pane ($EDITOR notes.md + lab/ shell).
+    """Build macOS or Windows command argv for the middle pane (notes.md editor + lab/ shell).
 
+    - Editor priority: explicit `editor` (from `--editor` / DB `notes_editor`), then `AUGMENT_EDITOR`,
+      `$EDITOR`, `$VISUAL`, and finally auto-detection (`micro`, `nvim`, `vim`, `nano`, `vi`).
     - Marks active editor state via `hc label $HC_TERMINAL_ID augment.editor=<name|shell>`
-      so switching/completing quests can safely auto-save micro, Vim or Neovim, or prompt for other editors.
+      so switching/completing quests can safely auto-save Emacs, micro, Vim, or Neovim,
+      or prompt for other editors.
+    - Emacs launches in terminal mode (`-nw`) with 1s `global-auto-revert-mode`,
+      Herdr-matched dark/light `modus` theme with transparent background, and
+      `confirm-kill-emacs nil` (scoped to this pane only) so Coach summaries reload live
+      and switching quests saves & exits cleanly without hanging.
     - Defaults to micro with soft wrapping and automatic reload. Vim/Neovim use `autoread` +
       `checktime`, so Coach wrap-up summaries written to `notes.md` appear in the middle pane.
     """
     plat = (platform or sys.platform).lower()
+    configured_editor = (editor or "").strip()
+    resolved_appearance = appearance or detect_herdr_appearance()
+    emacs_elisp = build_emacs_startup_elisp(appearance=resolved_appearance)
     if plat.startswith("win"):
         ps = _windows_shell()
         prefix = _windows_env_prefix(home)
         title_line = _ps_quote(f"=== Augment 练功房: [{quest.id}] {quest.title} ===")
         hint_line = _ps_quote("退出编辑器后可直接在此运行 lab\\ 下的 Python 实验。")
+        emacs_elisp_ps = _ps_quote(emacs_elisp)
+        ed_select = (
+            f"$ed = {_ps_quote(configured_editor)}; "
+            if configured_editor
+            else (
+                "$ed = if ($env:AUGMENT_EDITOR) { $env:AUGMENT_EDITOR } "
+                "elseif ($env:EDITOR) { $env:EDITOR } "
+                "elseif ($env:VISUAL) { $env:VISUAL } "
+                "else { foreach ($c in 'micro','nvim','vim','nano','vi') { if (Get-Command $c -ErrorAction SilentlyContinue) { $c; break } } }; "
+            )
+        )
         script = (
             f"{prefix}"
-            "$ed = if ($env:EDITOR) { $env:EDITOR } elseif ($env:VISUAL) { $env:VISUAL } "
-            "else { foreach ($c in 'micro','nvim','vim','nano','vi') { if (Get-Command $c -ErrorAction SilentlyContinue) { $c; break } } }; "
+            f"{ed_select}"
             "if ($ed) { "
             "$edParts = $ed -split '\\s+'; "
             "$edName = [System.IO.Path]::GetFileNameWithoutExtension($edParts[0]).ToLower(); "
             "if ($env:HC_TERMINAL_ID) { hc label $env:HC_TERMINAL_ID \"augment.editor=$edName\" 2>$null }; "
-            "$extraArgs = if ($edName -in 'vim','nvim') { @('-c', 'set autoread updatetime=800', '-c', 'autocmd FocusGained,BufEnter,CursorHold,CursorHoldI * silent! checktime') } elseif ($edName -eq 'micro') { @('-softwrap', 'true', '-reload', 'auto') } else { @() }; "
+            "$extraArgs = if ($edName -in 'vim','nvim') { @('-c', 'set autoread updatetime=800', '-c', 'autocmd FocusGained,BufEnter,CursorHold,CursorHoldI * silent! checktime') } "
+            "elseif ($edName -eq 'micro') { @('-softwrap', 'true', '-reload', 'auto') } "
+            f"elseif ($edName -eq 'emacs' -or $edName -like 'emacs-*') {{ $nw = if ($edParts -contains '-nw' -or $edParts -contains '--no-window-system' -or $edName -eq 'emacs-nw') {{ @() }} else {{ @('-nw') }}; $nw + @('--eval', {emacs_elisp_ps}) }} "
+            "elseif ($edName -eq 'emacsclient') { if ($edParts -contains '-t' -or $edParts -contains '-nw' -or $edParts -contains '--tty') { @() } else { @('-t') } } "
+            "else { @() }; "
             "$baseArgs = if ($edParts.Length -gt 1) { $edParts[1..($edParts.Length-1)] } else { @() }; "
             "& $edParts[0] @($baseArgs + $extraArgs + @('notes.md')); "
             "if ($env:HC_TERMINAL_ID) { hc label $env:HC_TERMINAL_ID 'augment.editor=shell' 2>$null }; "
@@ -442,19 +525,36 @@ def build_notes_argv(
         f"printf '\\n=== Augment 练功房: [{quest.id}] {quest.title} ===\\n"
         "退出编辑器后可直接在此运行 lab/ 下的 Python 实验。\\n\\n'"
     )
+    ed_init = (
+        f"ed={shlex.quote(configured_editor)}; "
+        if configured_editor
+        else (
+            'ed="${AUGMENT_EDITOR:-${EDITOR:-${VISUAL:-}}}"; '
+            'if [ -z "$ed" ]; then '
+            'for c in micro nvim vim nano vi; do command -v "$c" >/dev/null 2>&1 && { ed="$c"; break; }; done; '
+            "fi; "
+        )
+    )
     editor_pick = (
         'hc_bin="$(command -v hc 2>/dev/null || ([ -x "$HOME/.local/bin/hc" ] && printf %s "$HOME/.local/bin/hc"))"; '
-        'ed="${EDITOR:-${VISUAL:-}}"; '
-        'if [ -z "$ed" ]; then '
-        'for c in micro nvim vim nano vi; do command -v "$c" >/dev/null 2>&1 && { ed="$c"; break; }; done; '
-        "fi; "
+        f"{ed_init}"
         'if [ -n "$ed" ]; then '
-        'ed_bin="${ed%% *}"; ed_name="${ed_bin##*/}"; '
+        'ed_bin="${ed%% *}"; '
+        'ed_name="$(printf %s "${ed_bin##*/}" | tr \'[:upper:]\' \'[:lower:]\')"; '
         '[ -n "$HC_TERMINAL_ID" ] && [ -n "$hc_bin" ] && "$hc_bin" label "$HC_TERMINAL_ID" "augment.editor=$ed_name" >/dev/null 2>&1 || true; '
         'if [ "$ed_name" = "vim" ] || [ "$ed_name" = "nvim" ]; then '
         'eval "$ed -c \'set autoread updatetime=800\' -c \'autocmd FocusGained,BufEnter,CursorHold,CursorHoldI * silent! checktime\' notes.md"; '
         'elif [ "$ed_name" = "micro" ]; then '
         'eval "$ed -softwrap true -reload auto notes.md"; '
+        'elif [ "$ed_name" = "emacs" ] || [ "${ed_name#emacs-}" != "$ed_name" ]; then '
+        'emacs_nw="-nw"; '
+        'case " $ed " in *" -nw "*|*" --no-window-system "*) emacs_nw="" ;; esac; '
+        '[ "$ed_name" = "emacs-nw" ] && emacs_nw=""; '
+        f'eval "$ed $emacs_nw --eval \\"{emacs_elisp}\\" notes.md"; '
+        'elif [ "$ed_name" = "emacsclient" ]; then '
+        'ec_tty="-t"; '
+        'case " $ed " in *" -t "*|*" -nw "*|*" --tty "*) ec_tty="" ;; esac; '
+        'eval "$ed $ec_tty notes.md"; '
         'else eval "$ed notes.md"; fi; '
         '[ -n "$HC_TERMINAL_ID" ] && [ -n "$hc_bin" ] && "$hc_bin" label "$HC_TERMINAL_ID" "augment.editor=shell" >/dev/null 2>&1 || true; '
         "else cat quest.md; fi"

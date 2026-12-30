@@ -242,12 +242,21 @@ def test_single_dojo_preserves_tab_saves_vim_and_guards_working(tmp_path: Path, 
             open_study_in_herdr(db, q2, runner=fake_runner, force=False, sleep_fn=lambda _: None)
 
         # Force switch saves vim via Esc Esc + ZZ, keeps the SAME dojo tab (never tab.close), and replaces panes
+        pre_switch_calls = len(state["calls"])
         r2 = open_study_in_herdr(db, q2, runner=fake_runner, force=True, sleep_fn=lambda _: None)
         assert not state.get("tab_close_called")
         assert len(state["spaces"][0]["tabs"]) == 1
         assert r2.tab_id == r1.tab_id
         assert (r1.notes_terminal, ["esc", "esc"]) in state["keys_sent"]
         assert (r1.notes_terminal, ["shift+z", "shift+z"]) in state["keys_sent"]
+
+        # Old panes MUST be closed BEFORE opening the new Coach pane so Coach splits a 100%-width
+        # notes pane cleanly 50/50 instead of being squeezed into a narrow sliver.
+        switch_calls = state["calls"][pre_switch_calls:]
+        close_indices = [i for i, c in enumerate(switch_calls) if c[:3] == ["herdr-app", "do", "pane.close"]]
+        open_indices = [i for i, c in enumerate(switch_calls) if c[:3] == ["herdr-app", "do", "terminal.open"]]
+        assert len(open_indices) == 2 and len(close_indices) == 2
+        assert open_indices[0] < min(close_indices) < max(close_indices) < open_indices[1]
 
         # Only the new notes and coach panes remain in the preserved tab
         remaining_panes = [e["pane"] for e in state["spaces"][0]["tabs"][0]["terminals"]]

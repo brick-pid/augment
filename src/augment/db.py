@@ -341,6 +341,22 @@ class AugmentDB:
         if sync_ui:
             self.export_ui_state()
 
+    def get_notes_editor(self) -> str | None:
+        val = (self.get_meta("notes_editor") or "").strip()
+        return val or None
+
+    def set_notes_editor(self, editor: str | None, *, sync_ui: bool = True) -> str | None:
+        clean = (editor or "").strip()
+        if not clean or clean.lower() == "auto":
+            self.set_meta("notes_editor", None)
+            saved: str | None = None
+        else:
+            self.set_meta("notes_editor", clean)
+            saved = clean
+        if sync_ui:
+            self.export_ui_state()
+        return saved
+
     # ------------------------------------------------------------------
     # Quest <-> Coach CLI session bindings
     # ------------------------------------------------------------------

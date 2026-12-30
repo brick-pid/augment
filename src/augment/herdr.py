@@ -26,8 +26,16 @@ AUGMENT_DOJO_TAB_NAME = "练功房"
 AUGMENT_MODS = ("augment-map", "augment-add", "augment-review")
 
 _VIM_EDITORS = frozenset({"vim", "nvim", "vi"})
-_KNOWN_SHELLS = frozenset({"", "zsh", "bash", "sh", "fish", "pwsh", "powershell", "cmd", "shell"})
-_VIM_ERROR_RE = re.compile(r"\bE\d+:|readonly|Can't open file|No write since last change", re.IGNORECASE)
+_KNOWN_SHELLS = frozenset({"", "zsh", "bash", "sh", "fish", "pwsh", "powershell", "cmd", "shell", "hc", "ls"})
+_VIM_ERROR_RE = re.compile(
+    r"\bE\d+:|readonly|read-only|Can't open file|No write since last change"
+    r"|Save file|Really exit|Permission denied|Cannot write|Saving file failed",
+    re.IGNORECASE,
+)
+
+
+def _is_emacs_editor(name: str) -> bool:
+    return name in {"emacs", "emacsclient"} or name.startswith("emacs-")
 
 
 class HerdrError(RuntimeError):
@@ -602,6 +610,8 @@ def _save_notes_before_switch(
 
     - Vim / Neovim / Vi: send Esc Esc then ZZ (`shift+z shift+z`) via `hc keys` (avoiding bracketed paste),
       then poll until the editor exits cleanly; raise NotesSaveError if save fails.
+    - Emacs / emacsclient: send C-g C-g (cancel minibuffer), C-x C-s (save), C-x C-c (quit);
+      abort with NotesSaveError if Emacs stays open (e.g. read-only buffer or unsaved extra buffer prompt).
     - micro: send Ctrl-S to save, then Ctrl-Q to quit; abort if micro does not exit.
     - Other unrecognized editors: raise NotesUnsavedError unless `force=True`.
     - Returns the list of terminal addresses that were auto-saved.
@@ -619,11 +629,17 @@ def _save_notes_before_switch(
         if not editor:
             continue
 
-        if editor in _VIM_EDITORS or editor == "micro":
+        if editor in _VIM_EDITORS or editor == "micro" or _is_emacs_editor(editor):
             if editor == "micro":
                 sequence = [
                     (["ctrl+s"], "无法向编辑器发送保存指令"),
                     (["ctrl+q"], "无法向编辑器发送退出指令"),
+                ]
+            elif _is_emacs_editor(editor):
+                sequence = [
+                    (["ctrl+g", "ctrl+g"], "无法取消 Emacs 当前输入状态"),
+                    (["ctrl+x", "ctrl+s"], "无法向 Emacs 发送保存指令"),
+                    (["ctrl+x", "ctrl+c"], "无法向 Emacs 发送退出指令"),
                 ]
             else:
                 sequence = [
@@ -639,7 +655,8 @@ def _save_notes_before_switch(
                     raise NotesSaveError(addr, editor, detail or error)
 
             exited = False
-            for _ in range(15):
+            max_polls = 50 if _is_emacs_editor(editor) else 25
+            for _ in range(max_polls):
                 sleep_fn(0.1)
                 after = _get_hc_terminal(addr, runner)
                 if after is None or after.get("state") != "live" or _detect_active_editor(after) is None:
@@ -647,7 +664,11 @@ def _save_notes_before_switch(
                     break
             if not exited:
                 tail_out = runner(["hc", "read", addr, "--lines", "6"])
-                tail_lines = [ln.strip() for ln in (tail_out.stdout or "").splitlines() if ln.strip()]
+                tail_lines = [
+                    ln.strip()
+                    for ln in (tail_out.stdout or "").splitlines()
+                    if ln.strip() and not ln.strip().startswith("[hc]")
+                ]
                 detail = ""
                 for ln in reversed(tail_lines):
                     if _VIM_ERROR_RE.search(ln):
@@ -794,6 +815,7 @@ def open_study_in_herdr(
     quest: Quest,
     *,
     agent: str | None = None,
+    editor: str | None = None,
     open_lab: bool = False,
     force: bool = False,
     new_session: bool = False,
@@ -869,7 +891,8 @@ def open_study_in_herdr(
     saved_tab_id = db.get_meta("herdr_dojo_tab_id")
     space = _find_augment_space(ls_data, saved_space_id)
 
-    notes_argv = build_notes_argv(quest, db.home, platform=platform)
+    chosen_editor = (editor if editor is not None else db.get_notes_editor())
+    notes_argv = build_notes_argv(quest, db.home, editor=chosen_editor, platform=platform)
     coach_argv = build_coach_argv(
         db,
         quest,
@@ -979,11 +1002,21 @@ def open_study_in_herdr(
         notes_pane = str(st_after.get("focused_pane") or "")
     if notes_pane:
         runner(["herdr-app", "do", "pane.rename", "--pane", notes_pane, "--name", notes_pane_label(db, quest)])
-        runner(["herdr-app", "do", "pane.focus", "--pane", notes_pane])
     if notes_terminal:
         runner(["hc", "label", notes_terminal, "augment.role=notes", f"augment.quest={quest.id}"])
 
-    # Open Coach pane to the right of the new notes pane.
+    # Close previous panes BEFORE opening Coach so `notes_pane` expands to 100% width first
+    # (preserving the '练功房' tab because `notes_pane` is already inside it). Splitting Coach
+    # from a full-width `notes_pane` guarantees a clean 50/50 split on every quest switch
+    # instead of shrinking Coach into a narrow sliver.
+    for old_pane in old_panes:
+        if old_pane and old_pane != notes_pane:
+            runner(["herdr-app", "do", "pane.close", "--pane", old_pane])
+
+    if notes_pane:
+        runner(["herdr-app", "do", "pane.focus", "--pane", notes_pane])
+
+    # Open Coach pane to the right of the full-width notes pane (50/50 split).
     coach_created = _run_json(
         [
             "herdr-app",
@@ -1029,12 +1062,6 @@ def open_study_in_herdr(
             runner(["herdr-app", "do", "pane.rename", "--pane", lab_pane, "--name", "lab/"])
         if lab_terminal:
             runner(["hc", "label", lab_terminal, "augment.role=lab", f"augment.quest={quest.id}"])
-
-    # Close ONLY the previous panes inside the preserved '练功房' tab (never closing the tab itself).
-    keep_panes = {p for p in (notes_pane, coach_pane, lab_pane) if p}
-    for old_pane in old_panes:
-        if old_pane not in keep_panes:
-            runner(["herdr-app", "do", "pane.close", "--pane", old_pane])
 
     # Sweep extra Coaches and clean up replaced pane terminals so no ghost shells/Coaches remain.
     killed_coaches = _sweep_extra_coaches(coach_terminal or None, runner)
