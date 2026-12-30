@@ -2,26 +2,30 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-运行在 **Herdr 桌面版**（支持 **macOS / Windows**）上的算法思想练功房，聚焦 **Agent / Harness 算法思想**与**信息论等理论基础**（不涉及训练和 Infra）。
+运行在 **[Herdr 桌面版](https://herdr.dev/)**（支持 **macOS / Windows**）上的极简三栏研究与学习练功房：
+
+- **左栏（课题树）**：`augment-map` 展示结构化课题树、今日复习与进度，纯文件监听零空闲轮询，右上角 `☀ / ☾` 一键切换黑白双主题。
+- **中栏（笔记与实验）**：打开课题目录的 `notes.md`（原生支持 **Emacs / micro / Neovim / Vim**，自动热重载与切题安全保存），退出编辑器后直接停留在终端做 `lab/` 实验。
+- **右栏（对话 Agent）**：接入你本地的终端 Coding Agent（默认 **Antigravity CLI `agy`**，也支持 `claude`、`codex`、`pi`、`gemini`），按课题自动绑定并恢复历史会话，采用**具体场景 / case 驱动的苏格拉底式循循善诱**与你一起想透问题。
 
 ![Augment Preview](herdr/preview.png)
 
-## 快速安装（macOS / Windows）
+## 快速开始（macOS / Windows）
 
-前置依赖：[Herdr 桌面版](https://herdr.dev/)、[uv](https://docs.astral.sh/uv/)，以及任意一个终端 Coding Agent（默认 `agy` / Antigravity CLI，也支持 `claude`、`codex`、`pi`、`gemini`）。
+前置依赖：[Herdr 桌面版](https://herdr.dev/)、[uv](https://docs.astral.sh/uv/)，以及任意一个终端 Coding Agent（默认 `agy`）。
 
 ```bash
-# 1. 从 GitHub 安装全局 augment 命令行（内置种子课题与 Herdr 扩展）
+# 1. 从 GitHub 安装全局 augment 命令（内置种子课题、Herdr Layout/Mod/双主题与 Agent Skill）
 uv tool install git+https://github.com/brick-pid/augment
 
-# 2. 首次启动会自动安装/同步 Herdr Layout 与三个 Mod（也可按需运行安装快捷键）
+# 2. 启动练功房（首次运行自动安装/同步 Herdr Layout、三个 Mod 与黑白双主题）
 augment study
 ```
 
-如需合并全局快捷键（macOS 的 `⌘⇧A` / `⌘⇧R` / `⌘B`，或 Windows 的 `Ctrl+Shift+A` / `Ctrl+Shift+R` / `Ctrl+Shift+B`），执行一次 `augment install-herdr` 并确认即可；不绑快捷键也可以随时通过 Herdr 命令面板打开 `Augment: 添加课题` 与 `Augment: 复习到期卡片`。
+如需合并全局快捷键（macOS：`⌘⇧A` 加题 / `⌘⇧R` 复习 / `⌘B` 折叠左栏；Windows：`Ctrl+Shift+A/R/B`），执行一次 `augment install-herdr` 确认即可；不绑快捷键也可随时通过 Herdr 命令面板打开 `Augment: 添加课题` 与 `Augment: 复习到期卡片`。
 
 <details>
-<summary>从源码开发（macOS iCloud 目录请把 .venv 放在 iCloud 之外）</summary>
+<summary>从源码开发（macOS iCloud 目录建议把 .venv 放在 iCloud 之外）</summary>
 
 ```bash
 git clone https://github.com/brick-pid/augment.git
@@ -35,79 +39,97 @@ uv run pytest -v
 
 </details>
 
-## 四个用户命令
+## 四个核心命令
 
-用户只需要记住 4 个命令：
+用户日常只需要记住 4 个命令：
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `augment` | 显示当前状态、今日建议、到期卡片与课题树 |
-| `augment add "问题..." [--parent id] [--auto] [--goal]` | 添加课题或顶层长期目标；不指定父节点时支持 AI 智能推荐 |
-| `augment study [id] [--lab] [--agent ...] [--editor ...]` | 切入 Herdr 单练功房学习；不带 id 继续上次；`--editor` 可切换并记住中栏编辑器（如 `emacs`、`micro`、`nvim`、`vim`） |
-| `augment review [--minutes 2]` | 复习到期卡片（FSRS 调度，默认 2 分钟） |
+| `augment` | 查看当前进度、今日建议、到期卡片与课题树 |
+| `augment add "问题..." [--parent id] [--auto] [--goal]` | 添加课题或长期目标；不指定父节点时支持 AI 智能推荐 |
+| `augment study [id] [--editor ...] [--agent ...] [--lab] [--new-session]` | 进入 Herdr 单练功房学习；不带 `id` 继续上次 |
+| `augment review [--minutes 2]` | 复习到期卡片（FSRS 间隔重复调度，默认 2 分钟） |
 
-拆题、讲回去检验、合并回父题、提炼卡片与搁置/恢复都在和 Coach 的对话里完成，由 Coach 在你确认后调用内部接口更新状态。
+拆题、合并回父题、写总结、提炼复习卡与 Heptabase 同步都在右侧与 Agent 的自然对话里完成。
 
-## AI 智能推荐父节点（可选）
+## 核心特性
 
-添加具体课题时，在 `augment-add` 弹窗中输入问题后会自动（或点击「✦ 智能推荐」）推荐最合适的 1–3 个挂载父节点并附带理由；命令行运行 `augment add "问题..."`（或加 `--auto`）同样支持。
+### 1. 场景驱动的苏格拉底对话 + 自然对话一键收尾
+- **带 Case 的循循善诱**：Agent 启动前自动阅读课题的 `notes.md` 与参考资料，探讨新观点时优先用**具体场景、真实 case 或反例 + 1 个聚焦问题**引导推导（不纯抛抽象反问、不急着剧透结论）；当你主动要求查资料、讲概念或写代码时则直接给出清晰回答。
+- **按课题绑定并恢复会话**：每个课题独立绑定 Coach CLI 会话 ID（`agy` 自动捕获并 `--resume <id>`，`claude`/`pi`/`gemini`/`codex` 均支持恢复）。学完跳到下一题后，以后双击历史课题会无缝回到原来的对话接着聊；如需全新对话，点左下角「新开」或传 `--new-session`。
+- **说一句「学会了，提炼总结」自动收尾（极简无多余按钮）**：聊透核心**动机（Motivation）**与**实现机制（Mechanism）**后，直接在右侧对 Agent 说「学会了，提炼总结」，Agent 会调用单一原子接口 `augment _coach finish <id>` 一次性完成：
+  1. 以 `<!-- augment:summary:start/end -->` 标记区幂等写入/更新 `notes.md` 总结（**完整保留你手写的笔记内容**，中栏编辑器自动热重载）；
+  2. 提炼 1–2 张核心复习卡片（思想卡 `idea` / 结构卡 `structure`，质量门禁严格 1 个问号、答案 ≤ 120 字）存入本地 FSRS 复习库；
+  3. 标记本节 `✓ 已通关` 并实时刷新 Herdr 左栏与 `learning_profile.md`；
+  4. 若当前 Agent 会话已挂载 `heptabase-mcp`，自动按你的 Space Instructions 创建 1 张 Heptabase 笔记卡并放入最匹配的 `Topics` 子白板（已同步过的课题则原地更新，绝不重复建卡；未配置时自动跳过）。
 
-- **默认模型**：`gemini-4-helium`（可通过环境变量 `AUGMENT_GEMINI_MODEL=neon` 切换为 `gemini-4-neon`）。
-- **API Key 配置（任选其一，请勿提交到仓库）**：
-  - 将单行 Google API Key 放入 `~/.local/share/augment/.key`（Windows：`%LOCALAPPDATA%\augment\.key`），或设置 `AUGMENT_API_KEY_FILE` / `GEMINI_API_KEY` / `GOOGLE_API_KEY`。
-  - 未配置 Key 或离线时，自动回退到本地关键词匹配，不影响正常使用。
+### 2. 黑白双主题与多编辑器原生支持
+- **黑白双主题一键切换**：内置 `augment-light`（护眼暖白纸底 `#fafaf7` + 墨黑字）与 `augment-dark`（深邃黑曜石底 `#121316` + 柔白字）两套 Herdr 主题，同步调校了终端 16 色 ANSI 调色板与中栏 Emacs 配色。点击左栏顶部 **`☀` / `☾`** 图标（或运行 `augment _api theme light|dark|toggle`）即可实时切换，已打开的 Emacs 笔记窗格无需重启即可原位换色。
+- **中栏编辑器自由切换与安全保存**：
+  - 支持 `augment study --editor emacs`（记住偏好，传 `auto` 恢复默认自动探测 `micro → nvim → vim → nano → vi`），也支持 `AUGMENT_EDITOR` / `$EDITOR` / `$VISUAL`。
+  - **Emacs 一等支持**：终端 `-nw` 模式自动加载 `emacs-augment.el`，启用 `gfm-mode` Markdown 渲染（未装 `markdown-mode` 时自动回退内置零依赖高亮）、1 秒 `global-auto-revert-mode` 热重载、随 Herdr 实时同步 `modus-operandi`/`modus-vivendi` + 透明底色；切题时自动 `C-g C-g → C-x C-s → C-x C-c` 保存退出。
+  - **micro / Vim / Neovim 一等支持**：`micro` 启用 `-softwrap true -reload auto` 与 `Ctrl-S → Ctrl-Q` 自动保存；`vim`/`nvim` 启用 `autoread` + `checktime` 与 `Esc Esc → ZZ` 自动保存。遇到未识别编辑器会弹窗确认，保存失败立即中止切题防丢稿。
+- **单练功房 & 稳定 50/50 分屏**：全局只维护一个 `练功房` Tab（切题不关 Tab）与最多一个存活的 Coach 进程；切题时先清理旧窗格再居中二分，保证每次打开都是整洁的 **50% 笔记 | 50% 对话**，中栏标题自动带树序号（如 `1.1 课题标题`）。
 
-## 练功主线与设计约束
-
+### 3. 六态学习闭环、AI 父节点推荐与 FSRS 回炉
 ```mermaid
 flowchart TD
-    A["课题"] --> B["尝试理解"]
-    B --> C{"讲回去"}
-    C -- 通过 --> F["合并回父题"]
-    C -- 卡住 --> D["拆成子题"]
-    D --> E["逐个解决子题"]
-    E --> F
-    F --> G["提炼卡片"]
-    G --> H["间隔复习"]
+    A["课题 (todo / active)"] --> B["结合场景与 Agent 探讨"]
+    B --> C{"想透动机与机制？"}
+    C -- 聊透 --> D["说「学会了，提炼总结」"]
+    C -- 范围太大 --> E["拆成 2–4 个子题 (split)"]
+    E --> F["逐个攻克子题 → 自动待合并 (ready)"]
+    F --> D
+    D --> G["notes.md + FSRS 卡片 + 可选 Heptabase"]
+    G --> H["FSRS 间隔复习 (连续 2 次重来 → 自动标记回炉)"]
 ```
 
-- **课题与 Coach 会话绑定**：每个课题自动绑定对应的 Coach CLI 会话 ID（`agy` 自动捕获并 `--resume <id>`，`claude`/`pi`/`gemini`/`codex` 均支持恢复）。完成并跳到下一题后，以后双击历史课题会直接恢复原来的对话接着聊；如需全新对话，可点左下角「新开」或传 `--new-session`。
-- **自然对话一键收尾（极简无多余按钮）**：在右栏与 Coach 聊懂后，直接对 Coach 说一句「**学会了，提炼总结**」，Coach 即一次性把核心动机与实现机制总结写入中栏 `notes.md`（保留手写内容，Vim 自动 `autoread` 实时刷新）、提炼 1–2 张复习卡片存入 FSRS 库、标记本节 `✓ 已通关`，并在 `heptabase-mcp` 可用时同步到 Heptabase；左栏只保留最干净的状态与课题切换入口。
-- **可选 Heptabase 同步（零侵入）**：若你的 Coach CLI（如 `agy` / `claude`）已配置 `heptabase-mcp`，在对话中让 Coach 提炼总结时会自动将本课题整理成 1 张 Heptabase 笔记卡（含动机、实现机制与核心问答），按你 Heptabase 里的 Space Instructions 放入最匹配的 `Topics` 子白板并记录卡片 ID；后续补充讨论再提炼总结会原地更新原卡，不会重复建卡。未配置 Heptabase MCP 时自动跳过。
-- **黑白双主题一键切换**：内置 `augment-light`（优雅暖白）与 `augment-dark`（深邃暗黑）两套 Herdr 主题（同步匹配终端 16 色 ANSI 调色板与中栏 Emacs `modus-operandi`/`modus-vivendi` 配色）。点击左栏顶部 `☀ / ☾` 图标（或运行 `augment _api theme light|dark|toggle`）即可实时切换整套界面及运行中的 Emacs 笔记窗格。
-- **单练功房与笔记保护**：Augment 空间全局只保留一个「练功房」Tab（切换课题时不关闭 Tab，仅替换内部窗格）和最多一个存活的 Coach 进程。中栏编辑器默认自动选择 `micro`/`nvim`/`vim`/`nano`/`vi`，也可通过 `augment study --editor emacs`（或 `AUGMENT_EDITOR` / `$EDITOR`）切换为 **Emacs**（终端 `-nw` 模式，自动启用 `global-auto-revert-mode` 实时同步 Coach 总结）。切换或完成前自动为 `emacs`/`emacsclient`/`micro`/`vim`/`nvim` 安全保存并退出未存盘的 `notes.md`；遇到其它编辑器则弹窗确认，保存失败或取消时中止操作。
-- **Coach 行为约束**：Coach 默认使用 Auto 模式，执行任何 `augment _coach` 写命令前必须先列出拟变更内容并等待用户确认；平时讨论不乱改 `notes.md`，仅在用户要求收尾时协助起草总结。
-- **六态状态机**：`todo`（未开始）→ `active`（学习中）→ `split`（已拆题）→ `ready`（待合并，子题全部通关时系统自动计算）→ `done`（已通关），以及 `parked`（已搁置）。根课题与能力域初始状态为 `split`，命令行 `study` 拒绝直接启动分组节点。
-- **核心双维讲回去检验**：通关聚焦「动机（Motivation）」与「实现机制（Mechanism）」两项核心，保持互动探讨而不强迫一次性背诵长总结；假设与边界留作可选 follow-up 追问。
-- **卡片质量门禁与回炉联动**：优先从讲回去中卡住或出错的地方提炼**思想卡**与**结构卡**；问题严格只包含 1 个问号、答案不超过 120 字。连续两次评「重来」的卡片会自动标记课题「需回炉」，下次进入该课题时 Coach 先针对薄弱卡片追问。
-- **零空闲轮询**：左栏 `augment-map` 直接通过 `readTextFile` 读取 `ui_state.json` 并用 `watchFolder` 增量监听，空闲时每分钟 `augment` 进程启动次数为 0。
-
-## 课题树键盘操作
-
-在 `augment-map` 获得焦点时支持完整键盘操作：
-
-- `j` / `k`（或 `↑` / `↓`）：上下移动选中课题
-- `Enter`：开始学习选中课题（能力域与长期目标为折叠/展开）
-- `←` / `→`（或 `h` / `l`）：折叠 / 展开分组或跳转父子节点
-- `a`：打开添加课题弹窗
-- `r`：打开间隔复习弹窗
+- **AI 智能父节点推荐（可选）**：在 `augment-add` 弹窗或 `augment add "问题..."` 中自动推荐最匹配的 1–3 个父节点与标题（默认 `gemini-4-helium`，可用 `AUGMENT_GEMINI_MODEL=neon` 切至 `gemini-4-neon`）。将单行 Google API Key 放在 `~/.local/share/augment/.key`（Windows：`%LOCALAPPDATA%\augment\.key`）或设置 `GEMINI_API_KEY` / `GOOGLE_API_KEY` 即可开启；无 Key 或离线自动回退本地关键词匹配。
+- **FSRS 间隔复习与回炉联动**：连续两次评「重来」的卡片会自动给对应课题挂上「回炉」标记，下次进入该课题时 Agent 优先结合反例带你重新理清薄弱点。
+- **零空闲轮询**：左栏直接通过 `readTextFile` + `watchFolder` 增量读取 `ui_state.json`，空闲时每分钟 CLI 启动次数为 `0`。
 
 ## 与 Personal Agent 联动（Muse / Gemini / Antigravity / Claude）
 
-Augment 每次状态变化时都会在本地数据目录自动同步两份给外部 Agent 读取的文件，放在同一个目录下，任意 Agent 访问该目录即可同时读到使用协议与最新学习状态：
+每次状态变更时，Augment 都会在本地数据目录同级自动同步两份面向外部 Agent 的文件，任意 Personal Agent 只要能读该目录即可直接联动：
 
 - **macOS**：`~/.local/share/augment/`（`SKILL.md` + `learning_profile.md`）
 - **Windows**：`%LOCALAPPDATA%\augment\`（`SKILL.md` + `learning_profile.md`）
 
-只需把该目录交给你的 Personal Agent，Agent 就能通过 `SKILL.md` 与 `learning_profile.md` 低成本读取你的学习前沿、结合日常上下文推荐不重复的高价值问题，并通过 4 个正交原子命令（`augment _api get / create / update / delete`）安全地增删改查和重构整棵学习树，每次变更都会实时反映在 Herdr 左侧栏。
+外部 Agent 既能低成本读取你的学习前沿并结合日常上下文推荐不重复的高价值问题，也能调用 5 个正交原子命令安全操作学习树与收尾（实时反映到 Herdr 左栏）：
+
+- `augment _api get [id]` — 查看整棵学习树或单节点详情
+- `augment _api create` — 新建长期目标、能力域或具体课题
+- `augment _api update <id>` — 修改标题/问题/参考资料/顺序或安全换父节点（防环校验）
+- `augment _api delete <id> [--recursive]` — 删除节点（保留磁盘上的 `notes.md` 手写笔记）
+- `augment _coach finish <id>` — 原子写入 `notes.md` 总结 + 建 FSRS 卡片 + 标记通关 + 返回 Heptabase 同步载荷
+
+## 课题树键盘操作
+
+在 `augment-map` 获得焦点时支持全键盘导航：
+
+- `j` / `k`（或 `↑` / `↓`）：上下移动选中课题
+- `Enter`：开始/继续学习选中课题（能力域与长期目标为折叠/展开）
+- `←` / `→`（或 `h` / `l`）：折叠 / 展开分组或跳转父子节点
+- `a`：打开添加课题弹窗（`augment-add`）
+- `r`：打开间隔复习弹窗（`augment-review`）
+
+## 常用配置速查
+
+| 需求 | 方式 |
+| :--- | :--- |
+| 切换中栏编辑器 | `augment study --editor emacs`（或 `micro` / `nvim` / `vim` / `auto`） |
+| 切换黑白主题 | 点击左栏顶部 `☀ / ☾`，或 `augment _api theme light\|dark\|toggle` |
+| 自定义 Emacs 终端主题 | 环境变量 `AUGMENT_EMACS_THEME=keep`（保持 `init.el` 主题）或指定主题名 |
+| 切换 Coach Agent | `augment study --agent agy`（支持 `agy` / `claude` / `codex` / `pi` / `gemini`） |
+| 新开独立 Coach 对话 | 点左下角「新开」，或 `augment study <id> --new-session` |
 
 ## 平台支持与默认路径
 
 | 平台 | 数据目录（`AUGMENT_HOME` 可覆盖） | Herdr 配置目录（`HERDR_APP_HOME` 可覆盖） | 默认快捷键（加题 / 复习 / 折叠左栏） | 验证状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **macOS** | `~/.local/share/augment` | `~/.config/herdr-app` | `⌘⇧A` / `⌘⇧R` / `⌘B` | 已在真机端到端验证 |
-| **Windows** | `%LOCALAPPDATA%\augment` | `%APPDATA%\herdr-app` | `Ctrl+Shift+A` / `Ctrl+Shift+R` / `Ctrl+Shift+B` | 路径、PowerShell 命令构造与快捷键合并已由单元测试覆盖，尚未在 Windows 真机端到端实测 |
+| **macOS** | `~/.local/share/augment` | `~/.config/herdr-app` | `⌘⇧A` / `⌘⇧R` / `⌘B` | 真机端到端验证通过 |
+| **Windows** | `%LOCALAPPDATA%\augment` | `%APPDATA%\herdr-app` | `Ctrl+Shift+A` / `Ctrl+Shift+R` / `Ctrl+Shift+B` | 路径、PowerShell 命令构造与快捷键合并已由单元测试覆盖，尚未在 Windows 真机实测 |
 
 ## 分享到 Herdr 社区
 
-[herdr/](herdr/) 目录符合 [herdr.dev/layouts](https://herdr.dev/layouts) 规范（含 `layouts/augment.json`、三个 `mods/`、`keys.json`、`RECIPE.md` 与 `preview.png`），仓库已带 `herdr-layout` topic。
+[herdr/](herdr/) 目录符合 [herdr.dev/layouts](https://herdr.dev/layouts) 规范（含 `layouts/augment.json`、`themes/augment-{light,dark}.json`、三个 `mods/`、`keys.json`、`RECIPE.md` 与 `preview.png`），仓库已带 `herdr-layout` topic。
