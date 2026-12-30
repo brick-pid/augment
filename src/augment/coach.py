@@ -409,9 +409,9 @@ def build_notes_argv(
     """Build macOS or Windows command argv for the middle pane ($EDITOR notes.md + lab/ shell).
 
     - Marks active editor state via `hc label $HC_TERMINAL_ID augment.editor=<name|shell>`
-      so switching/completing quests can safely auto-save Vim/Neovim or prompt for other editors.
-    - Enables `autoread` + `checktime` for Vim/Neovim so Coach wrap-up summaries written to
-      `notes.md` appear live in the middle pane without manual reload.
+      so switching/completing quests can safely auto-save micro, Vim or Neovim, or prompt for other editors.
+    - Defaults to micro with soft wrapping and automatic reload. Vim/Neovim use `autoread` +
+      `checktime`, so Coach wrap-up summaries written to `notes.md` appear in the middle pane.
     """
     plat = (platform or sys.platform).lower()
     if plat.startswith("win"):
@@ -422,12 +422,12 @@ def build_notes_argv(
         script = (
             f"{prefix}"
             "$ed = if ($env:EDITOR) { $env:EDITOR } elseif ($env:VISUAL) { $env:VISUAL } "
-            "else { foreach ($c in 'nvim','vim','nano') { if (Get-Command $c -ErrorAction SilentlyContinue) { $c; break } } }; "
+            "else { foreach ($c in 'micro','nvim','vim','nano','vi') { if (Get-Command $c -ErrorAction SilentlyContinue) { $c; break } } }; "
             "if ($ed) { "
             "$edParts = $ed -split '\\s+'; "
             "$edName = [System.IO.Path]::GetFileNameWithoutExtension($edParts[0]).ToLower(); "
             "if ($env:HC_TERMINAL_ID) { hc label $env:HC_TERMINAL_ID \"augment.editor=$edName\" 2>$null }; "
-            "$extraArgs = if ($edName -in 'vim','nvim') { @('-c', 'set autoread updatetime=800', '-c', 'autocmd FocusGained,BufEnter,CursorHold,CursorHoldI * silent! checktime') } else { @() }; "
+            "$extraArgs = if ($edName -in 'vim','nvim') { @('-c', 'set autoread updatetime=800', '-c', 'autocmd FocusGained,BufEnter,CursorHold,CursorHoldI * silent! checktime') } elseif ($edName -eq 'micro') { @('-softwrap', 'true', '-reload', 'auto') } else { @() }; "
             "$baseArgs = if ($edParts.Length -gt 1) { $edParts[1..($edParts.Length-1)] } else { @() }; "
             "& $edParts[0] @($baseArgs + $extraArgs + @('notes.md')); "
             "if ($env:HC_TERMINAL_ID) { hc label $env:HC_TERMINAL_ID 'augment.editor=shell' 2>$null }; "
@@ -446,13 +446,15 @@ def build_notes_argv(
         'hc_bin="$(command -v hc 2>/dev/null || ([ -x "$HOME/.local/bin/hc" ] && printf %s "$HOME/.local/bin/hc"))"; '
         'ed="${EDITOR:-${VISUAL:-}}"; '
         'if [ -z "$ed" ]; then '
-        'for c in nvim vim nano vi; do command -v "$c" >/dev/null 2>&1 && { ed="$c"; break; }; done; '
+        'for c in micro nvim vim nano vi; do command -v "$c" >/dev/null 2>&1 && { ed="$c"; break; }; done; '
         "fi; "
         'if [ -n "$ed" ]; then '
         'ed_bin="${ed%% *}"; ed_name="${ed_bin##*/}"; '
         '[ -n "$HC_TERMINAL_ID" ] && [ -n "$hc_bin" ] && "$hc_bin" label "$HC_TERMINAL_ID" "augment.editor=$ed_name" >/dev/null 2>&1 || true; '
         'if [ "$ed_name" = "vim" ] || [ "$ed_name" = "nvim" ]; then '
         'eval "$ed -c \'set autoread updatetime=800\' -c \'autocmd FocusGained,BufEnter,CursorHold,CursorHoldI * silent! checktime\' notes.md"; '
+        'elif [ "$ed_name" = "micro" ]; then '
+        'eval "$ed -softwrap true -reload auto notes.md"; '
         'else eval "$ed notes.md"; fi; '
         '[ -n "$HC_TERMINAL_ID" ] && [ -n "$hc_bin" ] && "$hc_bin" label "$HC_TERMINAL_ID" "augment.editor=shell" >/dev/null 2>&1 || true; '
         "else cat quest.md; fi"

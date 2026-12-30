@@ -602,6 +602,7 @@ def _save_notes_before_switch(
 
     - Vim / Neovim / Vi: send Esc Esc then ZZ (`shift+z shift+z`) via `hc keys` (avoiding bracketed paste),
       then poll until the editor exits cleanly; raise NotesSaveError if save fails.
+    - micro: send Ctrl-S to save, then Ctrl-Q to quit; abort if micro does not exit.
     - Other unrecognized editors: raise NotesUnsavedError unless `force=True`.
     - Returns the list of terminal addresses that were auto-saved.
     """
@@ -618,16 +619,24 @@ def _save_notes_before_switch(
         if not editor:
             continue
 
-        if editor in _VIM_EDITORS:
-            esc = runner(["hc", "keys", addr, "esc", "esc"])
-            if esc.returncode != 0:
-                detail = (esc.stderr or esc.stdout).strip()
-                raise NotesSaveError(addr, editor, detail or "无法向编辑器发送 Esc")
-            sleep_fn(0.12)
-            zz = runner(["hc", "keys", addr, "shift+z", "shift+z"])
-            if zz.returncode != 0:
-                detail = (zz.stderr or zz.stdout).strip()
-                raise NotesSaveError(addr, editor, detail or "无法向编辑器发送保存退出指令")
+        if editor in _VIM_EDITORS or editor == "micro":
+            if editor == "micro":
+                sequence = [
+                    (["ctrl+s"], "无法向编辑器发送保存指令"),
+                    (["ctrl+q"], "无法向编辑器发送退出指令"),
+                ]
+            else:
+                sequence = [
+                    (["esc", "esc"], "无法向编辑器发送 Esc"),
+                    (["shift+z", "shift+z"], "无法向编辑器发送保存退出指令"),
+                ]
+            for step, (keys, error) in enumerate(sequence):
+                if step:
+                    sleep_fn(0.12)
+                sent = runner(["hc", "keys", addr, *keys])
+                if sent.returncode != 0:
+                    detail = (sent.stderr or sent.stdout).strip()
+                    raise NotesSaveError(addr, editor, detail or error)
 
             exited = False
             for _ in range(15):
@@ -676,7 +685,7 @@ def save_active_notes_in_herdr(
     runner: RunnerFn = default_runner,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> list[str]:
-    """Auto-save any open Vim/Neovim notes.md buffer and capture pending Coach session before completing."""
+    """Auto-save any open micro/Vim/Neovim notes.md buffer and capture pending Coach session before completing."""
     capture_pending_coach_session(db, runner=runner)
     notes_terms = _list_hc_terminals_by_role("notes", runner, include_all=False)
     addrs = [str(t.get("address") or "") for t in notes_terms if t.get("state") == "live"]

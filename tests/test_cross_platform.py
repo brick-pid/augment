@@ -98,7 +98,10 @@ def test_notes_command_editor_tracking_macos_and_windows(tmp_path: Path) -> None
         # macOS notes command
         mac_notes = build_notes_argv(q, tmp_path, platform="darwin")
         assert mac_notes[1] == "-lc"
-        assert "nvim vim nano vi" in mac_notes[2]
+        assert "micro nvim vim nano vi" in mac_notes[2]
+        assert "'micro','nvim','vim','nano','vi'" in win_notes[3]
+        assert "eval \"$ed -softwrap true -reload auto notes.md\"" in mac_notes[2]
+        assert "@('-softwrap', 'true', '-reload', 'auto')" in win_notes[3]
         assert "augment.editor=" in mac_notes[2]
 
 
