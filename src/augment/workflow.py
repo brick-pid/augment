@@ -193,10 +193,10 @@ def format_teachback_conclusion(
     assumptions: str = "",
     boundaries: str = "",
 ) -> str:
-    """Format optional 4-dimension teach-back summary into a single concise conclusion."""
+    """Format teach-back summary (core motivation + mechanism, optional assumptions + boundaries)."""
     dims = [
-        ("机制", mechanism.strip()),
         ("动机", motivation.strip()),
+        ("机制", mechanism.strip()),
         ("假设", assumptions.strip()),
         ("边界", boundaries.strip()),
     ]
@@ -234,7 +234,7 @@ def pass_quest(
         boundaries=boundaries,
     )
     if not final_conclusion:
-        raise ValueError("pass 通关需要提供结论（--conclusion 或四维讲回去摘要）。")
+        raise ValueError("pass 通关需要提供结论（--conclusion 或 --motivation / --mechanism 摘要）。")
 
     updated = db.transition_status(
         quest.id,

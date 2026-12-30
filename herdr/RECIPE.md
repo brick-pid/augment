@@ -1,6 +1,6 @@
 # Augment
 
-A macOS & Windows three-column algorithmic-thinking dojo layout for Herdr: on the left sits the Augment quest tree and "今日" panel (`augment-map`), in the center runs `$EDITOR notes.md` (with automatic unsaved-buffer protection and an interactive shell for optional `lab/` Python experiments), and on the right runs a single interactive Coach coding agent (`agy`, `claude`, `codex`, `pi`, or `gemini`) that probes understanding along four fixed dimensions (mechanism, motivation, assumptions, boundaries), critiques decompositions, verifies merges, and distills FSRS flashcards.
+A macOS & Windows three-column algorithmic-thinking dojo layout for Herdr: on the left sits the Augment quest tree and "今日" panel (`augment-map`), in the center runs `$EDITOR notes.md` (with automatic unsaved-buffer protection and an interactive shell for optional `lab/` Python experiments), and on the right runs a single interactive Coach coding agent (`agy`, `claude`, `codex`, `pi`, or `gemini`) that probes understanding around core motivation and implementation mechanism (with assumptions/boundaries as optional follow-ups), critiques decompositions, verifies merges, and distills FSRS flashcards.
 
 ![Augment](preview.png)
 

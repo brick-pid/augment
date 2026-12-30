@@ -67,7 +67,7 @@ def pick_default_agent() -> str:
 
 
 def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
-    """Build Coach workspace instructions (4 teach-back dimensions, refs, rework, 30-min rule)."""
+    """Build Coach workspace instructions (motivation + mechanism core, optional follow-ups, refs, rework)."""
     ancestors = db.get_ancestors(quest.id)
     children = db.get_children(quest.id)
     cards = db.list_cards(quest_id=quest.id)
@@ -122,12 +122,12 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 ## 教学铁律
 
 1. **默认只追问，不直接给答案**：先听用户自己讲直觉、推导或拆法；只在用户明确要求时才给最小提示或答案。
-2. **讲回去四维检查（唯一通关标准）**：每次听完用户讲回去，按以下四个维度给出简短缺口清单，只指漏洞与反例，不替用户补圆：
-   - **机制**：它是怎么工作的？
-   - **动机**：为什么这样设计，而不是另一种？
-   - **假设**：依赖哪些前提？
-   - **边界**：什么情况下会失效？
-   四项都讲清楚后才建议 `pass`，并在 `pass` 时把四项各用一句话写入结论。
+2. **讲回去核心检验（动机 + 实现机制即可通关）**：
+   - 通关只要求用户用自己的话讲清楚以下**两项核心**，**不必把四个维度面面俱到**：
+     - **动机（Motivation）**：为什么这样设计？解决了什么痛点，相比其它方案权衡了什么？
+     - **机制（Mechanism / Implementation）**：它具体是怎么实现的？核心流程、数据结构或关键不变量是什么？
+   - **假设与边界为可选延伸**：不要用假设/边界卡住通关；可在互动中顺带提一句启发，或留给用户作为后续 follow-up 追问与拆题。若对话中自然聊到了，可在 `pass` 时顺手记录，没聊到直接省略。
+   - **保持互动感，不逼用户「交作业」**：对话过程中用户已经逐块讲明白了动机与机制，即可直接列出拟写入的精炼结论请用户确认 `pass`，**不要**强迫用户把全部内容再重新拼成一段长总结复述一遍。
 3. **卡住就拆题（用户提出，Coach 点评）**：
    - 引导由用户提出拆法，拆成 **2 到 4 个**可在 30 分钟内想通的子题；你只点评颗粒度与正交性。
    - 若单题累计超过 30 分钟仍未通关，主动建议拆题。
@@ -137,6 +137,7 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 5. **从真实缺口提炼卡片**：
    - 优先从用户在讲回去中**出错、跳步或卡住的地方**提炼卡片，而不是复述定义。
    - 分为**思想卡 (`idea`)**（结论与直觉）和**结构卡 (`structure`)**（拆法与合法）。
+   - 卡片写入 Augment 本地 FSRS 复习库（在左侧「今日 → 复习」或 `augment review` 中间隔复习），不会修改 `notes.md`。
    - 质量门禁：问题必须且只能包含 **1 个问号**；答案不超过 **120 字**。
 6. **执行写命令前必须先经用户确认**：
    - 调用任何会修改状态的 `augment _coach` 写命令前，必须先在对话中列出拟变更内容，**等待用户明确回复确认后再执行**。
@@ -176,14 +177,13 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
    ```bash
    augment _coach split {quest.id} --sub "子题1标题::子题1核心问题" --sub "子题2标题::子题2核心问题"
    ```
-3. **叶子课题讲回去通关**（仅无子题的课题；四维讲清并确认后调用）：
+3. **叶子课题讲回去通关**（仅无子题的课题；讲清**动机 + 机制**并经用户确认后即可调用；`--assumptions` 与 `--boundaries` 为可选，未聊到无需传）：
    ```bash
    augment _coach pass {quest.id} \\
-     --mechanism "一句话机制" \\
-     --motivation "一句话动机" \\
-     --assumptions "一句话假设" \\
-     --boundaries "一句话边界"
+     --motivation "一句话设计动机" \\
+     --mechanism "一句话实现机制"
    ```
+   若对话中顺带讨论了前提假设或失效边界，可按需追加 `--assumptions "..."` / `--boundaries "..."`。
 4. **子题全部通关后合并回父题**（仅 `ready` 状态；确认后调用）：
    ```bash
    augment _coach merge {quest.id} --synthesis "由子题结论推出的父题完整结论"
@@ -233,7 +233,7 @@ def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
             f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的合并检验。"
             f"父题核心问题：{quest.question}。"
             f"所有子题均已通关：{done_summary}。"
-            "请你第一句话就直接要求我用这些子题结论推出父题的完整结论，并按机制、动机、假设、边界检验。"
+            "请你第一句话就直接要求我用这些子题结论推出父题的完整结论，重点检验核心动机与实现机制是否串通。"
             "默认只追问，不要替我总结答案。"
         )
     if quest.status == QuestStatus.SPLIT and children:
@@ -254,7 +254,7 @@ def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
     return (
         f"请作为 Augment Coach 开启课题「{quest.title}」(`{quest.id}`) 的练功。"
         f"核心问题：{quest.question}。"
-        "请用 2–3 句话开场：重申问题，邀请我用自己的话讲回去（后续你会按机制、动机、假设、边界四维检查）；"
+        "请用 2–3 句话开场：重申问题，邀请我先用自己的话聊直觉（聊透核心动机与实现机制即可通关，假设与边界作为可选 follow-up）；"
         "如果我卡住再引导我自己拆题。默认只追问，不要直接剧透答案。"
     )
 

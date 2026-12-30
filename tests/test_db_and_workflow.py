@@ -135,18 +135,17 @@ def test_workflow_constraints_split_pass_merge_park_resume(tmp_path: Path) -> No
         with pytest.raises(ValueError, match="禁止直接 pass"):
             workflow.pass_quest(db, parent.id, conclusion="bypass")
 
-        # Solve child 1 with 4 teach-back dimensions
+        # Solve child 1 with core motivation + mechanism only (assumptions & boundaries optional!)
         workflow.prepare_study(db, c1.id)
         passed1, p_after_1 = workflow.pass_quest(
             db,
             c1.id,
-            mechanism="多数投票取众数",
             motivation="利用独立路径抵消随机错误",
-            assumptions="p > 0.5 且推理路径独立",
-            boundaries="错误集中时失效",
+            mechanism="多数投票取众数",
         )
         assert passed1.status == QuestStatus.DONE
-        assert "机制" in passed1.conclusion and "边界" in passed1.conclusion
+        assert "动机" in passed1.conclusion and "机制" in passed1.conclusion
+        assert "假设" not in passed1.conclusion and "边界" not in passed1.conclusion
         assert p_after_1 is not None and p_after_1.status == QuestStatus.SPLIT
 
         # Solve child 2 -> parent automatically becomes READY
@@ -252,6 +251,8 @@ def test_coach_instructions_enforce_confirm_and_readonly_notes(tmp_path: Path) -
         assert "确认" in instructions
         assert "严禁编辑 `notes.md`" in instructions
         assert "notes.md" in instructions and "绝不修改" in instructions
+        assert "动机" in instructions and "实现机制即可通关" in instructions
+        assert "假设与边界为可选延伸" in instructions
         # Auto mode preserved on default agy launch
         argv = build_coach_argv(db, q, agent="agy", platform="darwin")
         assert "agy" in argv[2] and "-i" in argv[2]

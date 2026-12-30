@@ -597,10 +597,10 @@ def coach_split(
 def coach_pass(
     quest_ref: Annotated[str, typer.Argument(help="叶子课题 ID")],
     conclusion: Annotated[str, typer.Option("--conclusion", "-c", help="讲回去核心结论")] = "",
-    mechanism: Annotated[str, typer.Option("--mechanism", help="四维：机制")] = "",
-    motivation: Annotated[str, typer.Option("--motivation", help="四维：动机")] = "",
-    assumptions: Annotated[str, typer.Option("--assumptions", help="四维：假设")] = "",
-    boundaries: Annotated[str, typer.Option("--boundaries", help="四维：边界")] = "",
+    mechanism: Annotated[str, typer.Option("--mechanism", help="核心：实现机制")] = "",
+    motivation: Annotated[str, typer.Option("--motivation", help="核心：设计动机")] = "",
+    assumptions: Annotated[str, typer.Option("--assumptions", help="可选：前提假设")] = "",
+    boundaries: Annotated[str, typer.Option("--boundaries", help="可选：失效边界")] = "",
 ) -> None:
     """叶子课题讲回去通关；有子题时拒绝执行。"""
     from augment import workflow
