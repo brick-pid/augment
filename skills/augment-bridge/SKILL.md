@@ -15,13 +15,13 @@ This skill lets any local personal agent read the user's **Augment** learning fr
 
 ## 1. Read the User's Learning Profile First
 
-Always read the lightweight auto-synced profile file before recommending anything (fast, ~2 KB, zero CLI startup):
+This `SKILL.md` lives right alongside `learning_profile.md` inside the user's Augment data directory (any agent with read access to this folder gets both the skill instructions and live profile together):
 
-- **macOS**: `~/.local/share/augment/learning_profile.md`
-- **Windows**: `%LOCALAPPDATA%\augment\learning_profile.md`
-- **Custom override**: `$AUGMENT_HOME/learning_profile.md`
+- **macOS**: `~/.local/share/augment/` (`SKILL.md` + `learning_profile.md`)
+- **Windows**: `%LOCALAPPDATA%\augment\` (`SKILL.md` + `learning_profile.md`)
+- **Custom override**: `$AUGMENT_HOME/`
 
-If the file does not exist yet, initialize/refresh it once with `augment --json`.
+Always read `learning_profile.md` before recommending anything (fast, ~4 KB, zero CLI startup). If the file does not exist yet, initialize/refresh it once with `augment --json`.
 
 For deeper context on a specific quest (e.g., to check what nuances the user already understood before proposing a deeper follow-up), read:
 

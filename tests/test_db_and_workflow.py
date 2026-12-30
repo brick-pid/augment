@@ -320,7 +320,7 @@ def test_heptabase_card_binding_and_coach_sync_instructions(tmp_path: Path) -> N
 
 
 def test_learning_profile_auto_sync_for_personal_agents(tmp_path: Path) -> None:
-    from augment.paths import learning_profile_path
+    from augment.paths import bridge_skill_path, learning_profile_path
 
     t0 = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
     with AugmentDB(home=tmp_path) as db:
@@ -348,7 +348,10 @@ def test_learning_profile_auto_sync_for_personal_agents(tmp_path: Path) -> None:
         workflow.review_card(db, card.id, 1, now=t0 + timedelta(minutes=1))
 
         profile_file = learning_profile_path(tmp_path)
+        skill_file = bridge_skill_path(tmp_path)
         assert profile_file.is_file()
+        assert skill_file.is_file()
+        assert "augment-bridge" in skill_file.read_text(encoding="utf-8")
         text = profile_file.read_text(encoding="utf-8")
         assert "# Augment Learning Profile" in text
         assert "## 1. 当前学习中" in text and "bm25-saturation" in text

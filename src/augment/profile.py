@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Sequence
 
 from augment.models import Card, QuestStatus, UiQuestNode, UiState
-from augment.paths import learning_profile_path
+from augment.paths import bridge_skill_path, learning_profile_path, read_bridge_skill_text
 
 _MARKDOWN_HEADING_RE = re.compile(r"^#+\s*")
 _STATUS_ICON: dict[str, str] = {
@@ -148,16 +148,35 @@ def render_learning_profile(
     return "\n".join(lines)
 
 
+def sync_bridge_skill(home: Path) -> Path | None:
+    """Keep SKILL.md synced right beside learning_profile.md inside the Augment data directory."""
+    content = read_bridge_skill_text()
+    if not content:
+        return None
+    target = bridge_skill_path(home)
+    try:
+        if target.is_file() and target.read_text(encoding="utf-8") == content:
+            return target
+    except OSError:
+        pass
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / f".{target.name}.{os.getpid()}.tmp"
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
 def write_learning_profile(
     home: Path,
     state: UiState,
     *,
     rework_cards: Sequence[Card] = (),
 ) -> Path:
-    """Atomically write learning_profile.md beside ui_state.json."""
+    """Atomically write learning_profile.md and sync SKILL.md beside ui_state.json."""
     target = learning_profile_path(home)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.parent / f".{target.name}.{os.getpid()}.tmp"
     tmp.write_text(render_learning_profile(state, rework_cards=rework_cards), encoding="utf-8")
     os.replace(tmp, target)
+    sync_bridge_skill(home)
     return target

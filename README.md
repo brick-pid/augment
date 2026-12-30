@@ -93,12 +93,12 @@ flowchart TD
 
 ## 与 Personal Agent 联动（Muse / Gemini / Antigravity / Claude）
 
-Augment 每次状态变化时都会在本地数据目录自动原子更新一份精简的 **`learning_profile.md`**（约 2–3 KB 纯 Markdown，含当前学习中、需回炉薄弱点、已掌握结论摘要与完整待学目录）：
+Augment 每次状态变化时都会在本地数据目录自动同步两份给外部 Agent 读取的文件，放在同一个目录下，任意 Agent 访问该目录即可同时读到使用协议与最新学习状态：
 
-- **macOS**：`~/.local/share/augment/learning_profile.md`
-- **Windows**：`%LOCALAPPDATA%\augment\learning_profile.md`
+- **macOS**：`~/.local/share/augment/`（`SKILL.md` + `learning_profile.md`）
+- **Windows**：`%LOCALAPPDATA%\augment\`（`SKILL.md` + `learning_profile.md`）
 
-仓库内置了通用 Skill [skills/augment-bridge/SKILL.md](skills/augment-bridge/SKILL.md)：把它接入你的 Personal Agent 后，Agent 可以低成本读取你的学习前沿、结合日常代码/论文/对话精准推荐 1–2 个不重复的高价值问题，并在你确认后通过 `augment add "..." --auto --json` 实时写入 Augment 课题树。
+只需把该目录交给你的 Personal Agent，Agent 就能通过 `SKILL.md` 与 `learning_profile.md` 低成本读取你的学习前沿、结合日常代码/论文/对话精准推荐 1–2 个不重复的高价值问题，并在你确认后调用 `augment add "..." --auto --json` 实时写入 Augment 课题树。
 
 ## 平台支持与默认路径
 

@@ -39,6 +39,10 @@ def learning_profile_path(home: Path | None = None) -> Path:
     return (home or augment_home()) / "learning_profile.md"
 
 
+def bridge_skill_path(home: Path | None = None) -> Path:
+    return (home or augment_home()) / "SKILL.md"
+
+
 def quests_root(home: Path | None = None) -> Path:
     return (home or augment_home()) / "quests"
 
@@ -72,6 +76,21 @@ def read_seed_json_text(seed_path: Path | None = None) -> str:
         return (dev_root / "quests_seed" / "seed.json").read_text(encoding="utf-8")
 
     raise FileNotFoundError("内置种子课题文件 quests_seed/seed.json 缺失，请重新安装 augment。")
+
+
+def read_bridge_skill_text() -> str | None:
+    """Read built-in skills/augment-bridge/SKILL.md via dev checkout or importlib.resources."""
+    dev_root = _dev_checkout_root()
+    if dev_root is not None:
+        dev_skill = dev_root / "skills" / "augment-bridge" / "SKILL.md"
+        if dev_skill.is_file():
+            return dev_skill.read_text(encoding="utf-8")
+
+    pkg_skill = resources.files("augment").joinpath("_assets", "skills", "augment-bridge", "SKILL.md")
+    if pkg_skill.is_file():
+        return pkg_skill.read_text(encoding="utf-8")
+
+    return None
 
 
 @contextmanager
