@@ -834,6 +834,36 @@ def api_editor(
         typer.echo(json.dumps({"ok": True, "notes_editor": db.get_notes_editor() or "auto"}, ensure_ascii=False))
 
 
+@api_app.command("theme")
+def api_theme(
+    mode: Annotated[Optional[str], typer.Argument(help="主题模式：light / dark / toggle；留空查询当前外观")] = None,
+) -> None:
+    """查看或一键切换 Augment 黑白双主题（同步更新 Herdr 与运行中的 Emacs）。"""
+    from augment.coach import detect_herdr_appearance
+    from augment.herdr import switch_herdr_theme
+
+    if mode is None:
+        current = detect_herdr_appearance()
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "appearance": current,
+                    "theme": "augment-light" if current == "light" else "augment-dark",
+                },
+                ensure_ascii=False,
+            )
+        )
+        return
+
+    try:
+        payload = switch_herdr_theme(mode)
+    except ValueError as exc:
+        typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        raise typer.Exit(1) from exc
+    typer.echo(json.dumps(payload, ensure_ascii=False))
+
+
 @api_app.command("suggest-parent")
 def api_suggest_parent(
     question: Annotated[str, typer.Argument(help="新课题核心问题")],

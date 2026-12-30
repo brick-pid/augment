@@ -417,44 +417,111 @@ def detect_herdr_appearance(target_home: Path | None = None) -> str:
     return "dark"
 
 
-def build_emacs_startup_elisp(*, appearance: str = "dark", theme_override: str | None = None) -> str:
-    """Build quote-free startup Elisp for terminal Emacs in the Augment notes pane.
+def _elisp_string(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def render_emacs_helper_elisp(*, herdr_home: Path | None = None) -> str:
+    """Render clean, lexically-bound Emacs helper file (`emacs-augment.el`) for Augment's notes pane.
 
     - Disables `confirm-kill-emacs` for this pane only so switching quests saves & exits cleanly.
     - Enables 1s `global-auto-revert-mode` so Coach wrap-up summaries reload live.
-    - Syncs terminal theme with Herdr's dark/light appearance (`modus-vivendi` / `modus-operandi`)
-      and clears default/gutter backgrounds to `unspecified-bg` so Emacs blends seamlessly into Herdr.
+    - Syncs terminal theme with Herdr's `settings.json` (`appearance`: 'light' | 'dark'),
+      using built-in `modus-operandi` / `modus-vivendi` and transparent `unspecified-bg`.
+    - Watches Herdr's config directory via built-in `file-notify-add-watch` (macOS + Windows)
+      AND binds `SIGUSR1` (never `SIGUSR2`, which Emacs reserves for `debug-on-event`) so live
+      Emacs panes switch theme immediately without restarting or losing unsaved edits.
     - Collapses any Emacs 31+ `*Warnings*` popup window without discarding the buffer.
     """
-    override = (theme_override if theme_override is not None else os.environ.get("AUGMENT_EMACS_THEME", "")).strip()
-    if override.lower() in {"none", "keep", "off"}:
-        theme_forms = ""
-    else:
-        theme_sym = override if override and re.fullmatch(r"[A-Za-z0-9_-]+", override) else (
-            "modus-operandi" if appearance == "light" else "modus-vivendi"
-        )
-        theme_forms = (
-            "(mapc (function disable-theme) custom-enabled-themes) "
-            f"(ignore-errors (load-theme (quote {theme_sym}) t)) "
-            "(ignore-errors (set-face-background (quote default) (symbol-name (quote unspecified-bg)))) "
-            "(ignore-errors (set-face-background (quote line-number) (symbol-name (quote unspecified-bg)))) "
-            "(ignore-errors (set-face-background (quote fringe) (symbol-name (quote unspecified-bg)))) "
-        )
+    from augment.paths import herdr_app_home
 
-    return (
-        "(progn "
-        "(setq confirm-kill-emacs nil auto-revert-interval 1 auto-revert-verbose nil) "
-        "(global-auto-revert-mode 1) "
-        "(add-hook (quote emacs-startup-hook) "
-        "(lambda () "
-        "(setq confirm-kill-emacs nil auto-revert-interval 1 auto-revert-verbose nil) "
-        "(global-auto-revert-mode 1) "
-        f"{theme_forms}"
-        "(ignore-errors (delete-windows-on (symbol-name (quote *Warnings*)))))))"
-    )
+    settings_file = (herdr_home or herdr_app_home()).resolve() / "settings.json"
+    settings_lit = _elisp_string(settings_file.as_posix() if os.name != "nt" else str(settings_file))
+    return f""";;; emacs-augment.el --- Augment Herdr notes pane integration -*- lexical-binding: t; -*-
+
+(require 'filenotify nil t)
+(require 'subr-x nil t)
+
+(defvar augment--herdr-settings-file {settings_lit})
+(defvar augment--last-appearance nil)
+(defvar augment--settings-watch nil)
+
+(defun augment--read-herdr-appearance ()
+  "Read Herdr's appearance (\\"light\\" or \\"dark\\") from settings.json."
+  (or
+   (ignore-errors
+     (when (file-readable-p augment--herdr-settings-file)
+       (with-temp-buffer
+         (insert-file-contents augment--herdr-settings-file)
+         (let* ((data (json-parse-string (buffer-string) :object-type 'hash-table))
+                (val (gethash "appearance" data)))
+           (when (member val '("light" "dark"))
+             val)))))
+   "dark"))
+
+(defun augment--apply-theme (&optional force)
+  "Sync terminal Emacs theme with Herdr's current light/dark appearance."
+  (interactive)
+  (let ((override (string-trim (or (getenv "AUGMENT_EMACS_THEME") ""))))
+    (unless (member (downcase override) '("none" "keep" "off"))
+      (let* ((appearance (augment--read-herdr-appearance))
+             (theme-sym (if (and (not (string-empty-p override))
+                                 (string-match-p "\\\\`[A-Za-z0-9_-]+\\\\'" override))
+                            (intern override)
+                          (if (string= appearance "light")
+                              'modus-operandi
+                            'modus-vivendi))))
+        (when (or force (not (equal appearance augment--last-appearance)))
+          (setq augment--last-appearance appearance)
+          (mapc #'disable-theme custom-enabled-themes)
+          (ignore-errors (load-theme theme-sym t))
+          (ignore-errors (set-face-background 'default "unspecified-bg"))
+          (ignore-errors (set-face-background 'line-number "unspecified-bg"))
+          (ignore-errors (set-face-background 'fringe "unspecified-bg"))
+          (ignore-errors (redraw-frame (selected-frame))))))))
+
+(defun augment--setup-pane ()
+  "Configure Augment notes pane: live reload, non-blocking quit, and theme sync."
+  (setq confirm-kill-emacs nil
+        auto-revert-interval 1
+        auto-revert-verbose nil)
+  (global-auto-revert-mode 1)
+  (augment--apply-theme t)
+  (ignore-errors (delete-windows-on "*Warnings*"))
+  (when (and (fboundp 'file-notify-add-watch)
+             (not augment--settings-watch))
+    (let ((dir (file-name-directory augment--herdr-settings-file)))
+      (when (and dir (file-directory-p dir))
+        (setq augment--settings-watch
+              (ignore-errors
+                (file-notify-add-watch
+                 dir '(change)
+                 (lambda (event)
+                   (let ((f1 (nth 2 event))
+                         (f2 (nth 3 event)))
+                     (when (or (and (stringp f1) (string= (file-name-nondirectory f1) "settings.json"))
+                               (and (stringp f2) (string= (file-name-nondirectory f2) "settings.json")))
+                       (augment--apply-theme)))))))))))
+
+(setq confirm-kill-emacs nil
+      auto-revert-interval 1
+      auto-revert-verbose nil)
+(global-auto-revert-mode 1)
+(ignore-errors
+  (define-key special-event-map [sigusr1]
+    (lambda () (interactive) (augment--apply-theme t))))
+(add-hook 'emacs-startup-hook #'augment--setup-pane)
+"""
 
 
-_EMACS_STARTUP_ELISP = build_emacs_startup_elisp(appearance="dark", theme_override="")
+def ensure_emacs_helper_file(home: Path, *, herdr_home: Path | None = None) -> Path:
+    """Write/update `<augment_home>/emacs-augment.el` and return its path."""
+    target = home / "emacs-augment.el"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    content = render_emacs_helper_elisp(herdr_home=herdr_home)
+    if not target.is_file() or target.read_text(encoding="utf-8") != content:
+        target.write_text(content, encoding="utf-8")
+    return target
 
 
 def build_notes_argv(
@@ -462,7 +529,7 @@ def build_notes_argv(
     home: Path,
     *,
     editor: str | None = None,
-    appearance: str | None = None,
+    herdr_home: Path | None = None,
     platform: str | None = None,
 ) -> list[str]:
     """Build macOS or Windows command argv for the middle pane (notes.md editor + lab/ shell).
@@ -472,23 +539,21 @@ def build_notes_argv(
     - Marks active editor state via `hc label $HC_TERMINAL_ID augment.editor=<name|shell>`
       so switching/completing quests can safely auto-save Emacs, micro, Vim, or Neovim,
       or prompt for other editors.
-    - Emacs launches in terminal mode (`-nw`) with 1s `global-auto-revert-mode`,
-      Herdr-matched dark/light `modus` theme with transparent background, and
-      `confirm-kill-emacs nil` (scoped to this pane only) so Coach summaries reload live
-      and switching quests saves & exits cleanly without hanging.
+    - Emacs launches in terminal mode (`-nw`) loading `<augment_home>/emacs-augment.el` for
+      1s `global-auto-revert-mode`, live Herdr light/dark theme sync (`filenotify` + `SIGUSR1`),
+      and `confirm-kill-emacs nil` (scoped to this pane only).
     - Defaults to micro with soft wrapping and automatic reload. Vim/Neovim use `autoread` +
       `checktime`, so Coach wrap-up summaries written to `notes.md` appear in the middle pane.
     """
     plat = (platform or sys.platform).lower()
     configured_editor = (editor or "").strip()
-    resolved_appearance = appearance or detect_herdr_appearance()
-    emacs_elisp = build_emacs_startup_elisp(appearance=resolved_appearance)
+    emacs_helper = ensure_emacs_helper_file(home, herdr_home=herdr_home)
     if plat.startswith("win"):
         ps = _windows_shell()
         prefix = _windows_env_prefix(home)
         title_line = _ps_quote(f"=== Augment 练功房: [{quest.id}] {quest.title} ===")
         hint_line = _ps_quote("退出编辑器后可直接在此运行 lab\\ 下的 Python 实验。")
-        emacs_elisp_ps = _ps_quote(emacs_elisp)
+        emacs_helper_ps = _ps_quote(str(emacs_helper))
         ed_select = (
             f"$ed = {_ps_quote(configured_editor)}; "
             if configured_editor
@@ -508,7 +573,7 @@ def build_notes_argv(
             "if ($env:HC_TERMINAL_ID) { hc label $env:HC_TERMINAL_ID \"augment.editor=$edName\" 2>$null }; "
             "$extraArgs = if ($edName -in 'vim','nvim') { @('-c', 'set autoread updatetime=800', '-c', 'autocmd FocusGained,BufEnter,CursorHold,CursorHoldI * silent! checktime') } "
             "elseif ($edName -eq 'micro') { @('-softwrap', 'true', '-reload', 'auto') } "
-            f"elseif ($edName -eq 'emacs' -or $edName -like 'emacs-*') {{ $nw = if ($edParts -contains '-nw' -or $edParts -contains '--no-window-system' -or $edName -eq 'emacs-nw') {{ @() }} else {{ @('-nw') }}; $nw + @('--eval', {emacs_elisp_ps}) }} "
+            f"elseif ($edName -eq 'emacs' -or $edName -like 'emacs-*') {{ $nw = if ($edParts -contains '-nw' -or $edParts -contains '--no-window-system' -or $edName -eq 'emacs-nw') {{ @() }} else {{ @('-nw') }}; $nw + @('-l', {emacs_helper_ps}) }} "
             "elseif ($edName -eq 'emacsclient') { if ($edParts -contains '-t' -or $edParts -contains '-nw' -or $edParts -contains '--tty') { @() } else { @('-t') } } "
             "else { @() }; "
             "$baseArgs = if ($edParts.Length -gt 1) { $edParts[1..($edParts.Length-1)] } else { @() }; "
@@ -537,6 +602,7 @@ def build_notes_argv(
     )
     editor_pick = (
         'hc_bin="$(command -v hc 2>/dev/null || ([ -x "$HOME/.local/bin/hc" ] && printf %s "$HOME/.local/bin/hc"))"; '
+        f"augment_el={shlex.quote(str(emacs_helper))}; "
         f"{ed_init}"
         'if [ -n "$ed" ]; then '
         'ed_bin="${ed%% *}"; '
@@ -550,7 +616,7 @@ def build_notes_argv(
         'emacs_nw="-nw"; '
         'case " $ed " in *" -nw "*|*" --no-window-system "*) emacs_nw="" ;; esac; '
         '[ "$ed_name" = "emacs-nw" ] && emacs_nw=""; '
-        f'eval "$ed $emacs_nw --eval \\"{emacs_elisp}\\" notes.md"; '
+        'eval "$ed $emacs_nw -l \\"\\$augment_el\\" notes.md"; '
         'elif [ "$ed_name" = "emacsclient" ]; then '
         'ec_tty="-t"; '
         'case " $ed " in *" -t "*|*" -nw "*|*" --tty "*) ec_tty="" ;; esac; '

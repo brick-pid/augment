@@ -3,6 +3,10 @@
   "title": "Augment",
   "preview": "layouts/augment.png",
   "type": "row",
+  "theme": {
+    "light": "augment-light",
+    "dark": "augment-dark"
+  },
   "background": "chrome",
   "terminal_padding": [6, 14],
   "divider": {

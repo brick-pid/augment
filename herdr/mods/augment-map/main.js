@@ -173,6 +173,31 @@ export default class AugmentMap extends View {
     });
   }
 
+  isLightTheme(t) {
+    const bg = String(t?.background ?? "");
+    if (!bg.startsWith("#") || bg.length < 7) return false;
+    const r = parseInt(bg.slice(1, 3), 16);
+    const g = parseInt(bg.slice(3, 5), 16);
+    const b = parseInt(bg.slice(5, 7), 16);
+    return (r * 299 + g * 587 + b * 114) / 1000 > 128;
+  }
+
+  toggleTheme(isLight, cx) {
+    const nextMode = isLight ? "dark" : "light";
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec("augment", ["_api", "theme", nextMode]);
+        if (res.code !== 0) {
+          const parsed = tryParseJson(res.stdout);
+          notify({ title: "切换主题失败", body: parsed?.error || (res.stderr || res.stdout || "切换主题失败").trim(), level: "error" });
+        }
+      } catch (err) {
+        notify({ title: "切换主题失败", body: String(err?.message ?? err), level: "error" });
+      }
+      cx.notify();
+    });
+  }
+
   toggleCollapse(questId, cx) {
     if (this.collapsed.has(questId)) this.collapsed.delete(questId);
     else this.collapsed.add(questId);
@@ -288,9 +313,11 @@ export default class AugmentMap extends View {
   }
 
   renderHeader(t, stats) {
+    const isLight = this.isLightTheme(t);
     return h_flex().flex_none().px(12).pt(10).pb(6).gap(6).items_center()
       .child(v_flex().flex_1().min_w(0).child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Augment 练功房")).child(div().text_size(10.5).text_color(t.dim).child(`Coach ${this.state?.coach_agent ?? "agy"} · ${stats.total_quests} 课题`)))
       .child(h_flex().id("am-add-btn").flex_none().h(24).px(8).items_center().rounded(6).border_1().border_color(t.border).bg(t.surface).text_size(11.5).font_medium().text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.raised).border_color(t.accent)).on_click(() => run("mod.open", { name: "augment-add" })).child("+ 课题"))
+      .child(h_flex().id("am-theme-btn").flex_none().w(24).h(24).items_center().justify_center().rounded(6).text_size(12).text_color(t.dim).tooltip(isLight ? "切换黑色主题" : "切换白色主题").cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.toggleTheme(isLight, cx)).child(isLight ? "☾" : "☀"))
       .child(h_flex().id("am-refresh-btn").flex_none().w(24).h(24).items_center().justify_center().rounded(6).text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.manualRefresh(cx)).child(this.loading ? "…" : "↻"));
   }
 

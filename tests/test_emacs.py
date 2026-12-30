@@ -13,10 +13,10 @@ from typer.testing import CliRunner
 
 from augment.cli import app
 from augment.coach import (
-    _EMACS_STARTUP_ELISP,
-    build_emacs_startup_elisp,
     build_notes_argv,
     detect_herdr_appearance,
+    ensure_emacs_helper_file,
+    render_emacs_helper_elisp,
 )
 from augment.db import AugmentDB
 from augment.herdr import (
@@ -38,13 +38,13 @@ def test_is_emacs_editor_variants() -> None:
 
 @pytest.mark.skipif(os.name == "nt", reason="executes the POSIX notes command")
 @pytest.mark.parametrize(
-    ("editor_arg", "editor_env", "bin_name", "expected_args"),
+    ("editor_arg", "editor_env", "bin_name", "expected_prefix"),
     [
-        ("emacs", None, "emacs", ["-nw", "--eval", _EMACS_STARTUP_ELISP, "notes.md"]),
-        ("emacs -nw", None, "emacs", ["-nw", "--eval", _EMACS_STARTUP_ELISP, "notes.md"]),
-        (None, "emacs", "emacs", ["-nw", "--eval", _EMACS_STARTUP_ELISP, "notes.md"]),
-        ("Emacs", None, "Emacs", ["-nw", "--eval", _EMACS_STARTUP_ELISP, "notes.md"]),
-        ("emacs-nw", None, "emacs-nw", ["--eval", _EMACS_STARTUP_ELISP, "notes.md"]),
+        ("emacs", None, "emacs", ["-nw", "-l"]),
+        ("emacs -nw", None, "emacs", ["-nw", "-l"]),
+        (None, "emacs", "emacs", ["-nw", "-l"]),
+        ("Emacs", None, "Emacs", ["-nw", "-l"]),
+        ("emacs-nw", None, "emacs-nw", ["-l"]),
         ("emacsclient", None, "emacsclient", ["-t", "notes.md"]),
         ("emacsclient -t", None, "emacsclient", ["-t", "notes.md"]),
     ],
@@ -55,7 +55,7 @@ def test_posix_emacs_launch_args(
     editor_arg: str | None,
     editor_env: str | None,
     bin_name: str,
-    expected_args: list[str],
+    expected_prefix: list[str],
 ) -> None:
     bindir = tmp_path / "bin"
     bindir.mkdir()
@@ -72,11 +72,12 @@ def test_posix_emacs_launch_args(
     )
     exe.chmod(0o755)
 
+    data_home = tmp_path / "data with space"
     monkeypatch.setenv("SHELL", "/bin/sh")
     monkeypatch.delenv("AUGMENT_EMACS_THEME", raising=False)
-    with AugmentDB(home=tmp_path / "data") as db:
+    with AugmentDB(home=data_home) as db:
         q = db.create_quest(title="Emacs Test", question="How does Emacs auto-revert?")
-        argv = build_notes_argv(q, tmp_path / "data", editor=editor_arg, appearance="dark", platform="darwin")
+        argv = build_notes_argv(q, data_home, editor=editor_arg, platform="darwin")
 
     command = argv[2].split("; printf '", 1)[0]
     env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(tmp_path), "LAUNCH_LOG": str(log)}
@@ -85,25 +86,67 @@ def test_posix_emacs_launch_args(
     subprocess.run(["/bin/sh", "-c", command], cwd=tmp_path, env=env, check=True, capture_output=True, text=True)
     result = json.loads(log.read_text(encoding="utf-8"))
     assert result["editor"].lower() == bin_name.lower()
-    assert result["args"] == expected_args
+    if bin_name == "emacsclient":
+        assert result["args"] == expected_prefix
+    else:
+        helper_path = str(data_home / "emacs-augment.el")
+        assert (data_home / "emacs-augment.el").is_file()
+        assert result["args"] == [*expected_prefix, helper_path, "notes.md"]
 
 
 def test_emacs_theme_follows_herdr_appearance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AUGMENT_EMACS_THEME", raising=False)
     # Default dark when settings.json is missing
     assert detect_herdr_appearance(tmp_path) == "dark"
-    dark_elisp = build_emacs_startup_elisp(appearance="dark")
-    assert "modus-vivendi" in dark_elisp and "unspecified-bg" in dark_elisp
-
-    # Light mode switches to modus-operandi
     (tmp_path / "settings.json").write_text(json.dumps({"appearance": "light"}), encoding="utf-8")
     assert detect_herdr_appearance(tmp_path) == "light"
-    light_elisp = build_emacs_startup_elisp(appearance="light")
-    assert "modus-operandi" in light_elisp and "unspecified-bg" in light_elisp
 
-    # Opt-out via AUGMENT_EMACS_THEME=keep preserves user init.el theme
-    keep_elisp = build_emacs_startup_elisp(appearance="dark", theme_override="keep")
-    assert "load-theme" not in keep_elisp
+    elisp = render_emacs_helper_elisp(herdr_home=tmp_path)
+    assert "lexical-binding: t" in elisp
+    assert "modus-vivendi" in elisp and "modus-operandi" in elisp
+    assert "unspecified-bg" in elisp
+    assert "file-notify-add-watch" in elisp
+    assert "[sigusr1]" in elisp and "sigusr2" not in elisp
+    assert str((tmp_path / "settings.json").resolve().as_posix()) in elisp
+
+    helper_file = ensure_emacs_helper_file(tmp_path / "data", herdr_home=tmp_path)
+    assert helper_file.is_file()
+
+
+def test_switch_herdr_theme_installs_themes_and_toggles_appearance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from augment.herdr import switch_herdr_theme
+
+    herdr_home = tmp_path / "herdr-app"
+    monkeypatch.setenv("HERDR_APP_HOME", str(herdr_home))
+    calls: list[list[str]] = []
+
+    def fake_runner(argv: list[str]) -> CommandOutput:
+        calls.append(argv)
+        return CommandOutput(0, json.dumps({"ok": True}), "")
+
+    # Toggle from default dark -> light
+    res_light = switch_herdr_theme("toggle", target_home=herdr_home, runner=fake_runner, signal_emacs=False)
+    assert res_light["appearance"] == "light"
+    assert res_light["theme"] == "augment-light"
+    assert res_light["herdr_applied"] is True
+    assert (herdr_home / "themes" / "augment-light.json").is_file()
+    assert (herdr_home / "themes" / "augment-dark.json").is_file()
+    assert json.loads((herdr_home / "settings.json").read_text(encoding="utf-8"))["appearance"] == "light"
+    assert ["herdr-app", "do", "app.theme", "--name", "augment-light"] in calls
+
+    # Validate both theme JSON files have valid 16-color ANSI arrays and required keys
+    for fname in ("augment-light.json", "augment-dark.json"):
+        data = json.loads((herdr_home / "themes" / fname).read_text(encoding="utf-8"))
+        assert len(data["ansi"]) == 16
+        assert data["background"].startswith("#")
+        assert "chrome" in data["colors"] and "accent" in data["colors"]
+
+    # Toggle again -> dark
+    res_dark = switch_herdr_theme("toggle", target_home=herdr_home, runner=fake_runner, signal_emacs=False)
+    assert res_dark["appearance"] == "dark"
+    assert res_dark["theme"] == "augment-dark"
+    assert json.loads((herdr_home / "settings.json").read_text(encoding="utf-8"))["appearance"] == "dark"
+    assert ["herdr-app", "do", "app.theme", "--name", "augment-dark"] in calls
 
 
 def test_windows_emacs_notes_argv(tmp_path: Path) -> None:
@@ -112,9 +155,8 @@ def test_windows_emacs_notes_argv(tmp_path: Path) -> None:
         win_argv = build_notes_argv(q, tmp_path, editor="emacs", platform="win32")
     assert win_argv[0] in {"pwsh", "powershell"}
     assert "$ed = 'emacs'" in win_argv[3]
-    assert "confirm-kill-emacs nil" in win_argv[3]
-    assert "global-auto-revert-mode 1" in win_argv[3]
     assert "-nw" in win_argv[3]
+    assert "emacs-augment.el" in win_argv[3]
 
 
 class FakeEmacsTerminal:

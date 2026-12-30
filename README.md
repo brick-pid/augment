@@ -74,6 +74,7 @@ flowchart TD
 - **课题与 Coach 会话绑定**：每个课题自动绑定对应的 Coach CLI 会话 ID（`agy` 自动捕获并 `--resume <id>`，`claude`/`pi`/`gemini`/`codex` 均支持恢复）。完成并跳到下一题后，以后双击历史课题会直接恢复原来的对话接着聊；如需全新对话，可点左下角「新开」或传 `--new-session`。
 - **自然对话一键收尾（极简无多余按钮）**：在右栏与 Coach 聊懂后，直接对 Coach 说一句「**学会了，提炼总结**」，Coach 即一次性把核心动机与实现机制总结写入中栏 `notes.md`（保留手写内容，Vim 自动 `autoread` 实时刷新）、提炼 1–2 张复习卡片存入 FSRS 库、标记本节 `✓ 已通关`，并在 `heptabase-mcp` 可用时同步到 Heptabase；左栏只保留最干净的状态与课题切换入口。
 - **可选 Heptabase 同步（零侵入）**：若你的 Coach CLI（如 `agy` / `claude`）已配置 `heptabase-mcp`，在对话中让 Coach 提炼总结时会自动将本课题整理成 1 张 Heptabase 笔记卡（含动机、实现机制与核心问答），按你 Heptabase 里的 Space Instructions 放入最匹配的 `Topics` 子白板并记录卡片 ID；后续补充讨论再提炼总结会原地更新原卡，不会重复建卡。未配置 Heptabase MCP 时自动跳过。
+- **黑白双主题一键切换**：内置 `augment-light`（优雅暖白）与 `augment-dark`（深邃暗黑）两套 Herdr 主题（同步匹配终端 16 色 ANSI 调色板与中栏 Emacs `modus-operandi`/`modus-vivendi` 配色）。点击左栏顶部 `☀ / ☾` 图标（或运行 `augment _api theme light|dark|toggle`）即可实时切换整套界面及运行中的 Emacs 笔记窗格。
 - **单练功房与笔记保护**：Augment 空间全局只保留一个「练功房」Tab（切换课题时不关闭 Tab，仅替换内部窗格）和最多一个存活的 Coach 进程。中栏编辑器默认自动选择 `micro`/`nvim`/`vim`/`nano`/`vi`，也可通过 `augment study --editor emacs`（或 `AUGMENT_EDITOR` / `$EDITOR`）切换为 **Emacs**（终端 `-nw` 模式，自动启用 `global-auto-revert-mode` 实时同步 Coach 总结）。切换或完成前自动为 `emacs`/`emacsclient`/`micro`/`vim`/`nvim` 安全保存并退出未存盘的 `notes.md`；遇到其它编辑器则弹窗确认，保存失败或取消时中止操作。
 - **Coach 行为约束**：Coach 默认使用 Auto 模式，执行任何 `augment _coach` 写命令前必须先列出拟变更内容并等待用户确认；平时讨论不乱改 `notes.md`，仅在用户要求收尾时协助起草总结。
 - **六态状态机**：`todo`（未开始）→ `active`（学习中）→ `split`（已拆题）→ `ready`（待合并，子题全部通关时系统自动计算）→ `done`（已通关），以及 `parked`（已搁置）。根课题与能力域初始状态为 `split`，命令行 `study` 拒绝直接启动分组节点。

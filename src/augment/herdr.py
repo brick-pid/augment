@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -24,6 +25,7 @@ AUGMENT_LAYOUT_NAME = "augment"
 AUGMENT_SPACE_NAME = "Augment"
 AUGMENT_DOJO_TAB_NAME = "练功房"
 AUGMENT_MODS = ("augment-map", "augment-add", "augment-review")
+AUGMENT_THEMES = ("augment-light", "augment-dark")
 
 _VIM_EDITORS = frozenset({"vim", "nvim", "vi"})
 _KNOWN_SHELLS = frozenset({"", "zsh", "bash", "sh", "fish", "pwsh", "powershell", "cmd", "shell", "hc", "ls"})
@@ -394,6 +396,13 @@ def sync_herdr_files(
         if src_preview.exists():
             shutil.copy2(src_preview, dst_layouts / f"{AUGMENT_LAYOUT_NAME}.png")
 
+        src_themes = src / "themes"
+        if src_themes.is_dir():
+            dst_themes = dst / "themes"
+            dst_themes.mkdir(parents=True, exist_ok=True)
+            for theme_file in sorted(src_themes.glob("*.json")):
+                shutil.copy2(theme_file, dst_themes / theme_file.name)
+
         mod_paths: dict[str, Path] = {}
         dst_mods = dst / "mods"
         dst_mods.mkdir(parents=True, exist_ok=True)
@@ -468,7 +477,8 @@ def ensure_herdr_mods_up_to_date(
     """Auto-sync layout and mods if missing or if installed mod.json version mismatches package version."""
     dst = (target_home or herdr_app_home()).resolve()
     layout_exists = (dst / "layouts" / f"{AUGMENT_LAYOUT_NAME}.json").is_file()
-    needs_sync = not layout_exists
+    themes_exist = all((dst / "themes" / f"{name}.json").is_file() for name in AUGMENT_THEMES)
+    needs_sync = not layout_exists or not themes_exist
 
     if not needs_sync:
         with herdr_assets_dir(source_root) as src:
@@ -487,6 +497,86 @@ def ensure_herdr_mods_up_to_date(
         sync_herdr_files(source_root=source_root, target_home=dst)
         return True
     return False
+
+
+def switch_herdr_theme(
+    mode: str = "toggle",
+    *,
+    target_home: Path | None = None,
+    runner: RunnerFn = default_runner,
+    signal_emacs: bool = True,
+) -> dict[str, Any]:
+    """Switch Herdr between Augment's light ('augment-light') and dark ('augment-dark') themes.
+
+    - Ensures both theme JSON files are installed in Herdr's `themes/` directory.
+    - Atomically updates `settings.json` (`appearance`: 'light' | 'dark').
+    - Applies `herdr-app do app.theme --name augment-<mode>` live if Herdr is running.
+    - On POSIX, sends SIGUSR1 (dark) / SIGUSR2 (light) to any live Emacs notes pane so
+      the open Emacs buffer flips theme immediately without restarting or losing unsaved edits.
+    """
+    from augment.coach import detect_herdr_appearance
+
+    dst = (target_home or herdr_app_home()).resolve()
+    ensure_herdr_mods_up_to_date(target_home=dst)
+
+    clean = (mode or "toggle").strip().lower()
+    if clean == "toggle":
+        current = detect_herdr_appearance(dst)
+        target_mode = "light" if current == "dark" else "dark"
+    elif clean in {"light", "white", "day"}:
+        target_mode = "light"
+    elif clean in {"dark", "black", "night"}:
+        target_mode = "dark"
+    else:
+        raise ValueError(f"不支持的主题模式 '{mode}'（仅支持 light / dark / toggle）。")
+
+    theme_name = "augment-light" if target_mode == "light" else "augment-dark"
+
+    settings_path = dst / "settings.json"
+    try:
+        settings_data = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
+        if not isinstance(settings_data, dict):
+            settings_data = {}
+    except (OSError, json.JSONDecodeError):
+        settings_data = {}
+    settings_data["appearance"] = target_mode
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = settings_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(settings_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(settings_path)
+
+    herdr_applied = False
+    res = runner(["herdr-app", "do", "app.theme", "--name", theme_name])
+    if res.returncode == 0:
+        herdr_applied = True
+
+    emacs_signaled: list[int] = []
+    # Always send SIGUSR1 (never SIGUSR2, which Emacs reserves for debug-on-event);
+    # emacs-augment.el re-reads Herdr's settings.json on SIGUSR1 and switches light/dark live.
+    sig = getattr(signal, "SIGUSR1", None)
+    if signal_emacs and sig is not None:
+        for term in _list_hc_terminals_by_role("notes", runner, include_all=False):
+            if term.get("state") != "live":
+                continue
+            fg = term.get("foreground") or {}
+            if not isinstance(fg, dict):
+                continue
+            fg_name = _normalize_proc_name(fg.get("name"))
+            pid = fg.get("pid")
+            if _is_emacs_editor(fg_name) and isinstance(pid, int) and pid > 0:
+                try:
+                    os.kill(pid, sig)
+                    emacs_signaled.append(pid)
+                except OSError:
+                    pass
+
+    return {
+        "ok": True,
+        "appearance": target_mode,
+        "theme": theme_name,
+        "herdr_applied": herdr_applied,
+        "emacs_signaled": emacs_signaled,
+    }
 
 
 def _list_hc_terminals_by_role(role: str, runner: RunnerFn, *, include_all: bool = False) -> list[dict[str, Any]]:
