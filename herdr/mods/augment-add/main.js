@@ -237,8 +237,9 @@ export default class AugmentAdd extends View {
     const args = ["add", text, "--json"];
     if (this.isGoal) {
       args.push("--goal");
-    } else if (this.parentId) {
-      args.push("--parent", this.parentId);
+    } else {
+      if (this.parentId) args.push("--parent", this.parentId);
+      if (this.suggestedTitle && text.length > 24) args.push("--title", this.suggestedTitle);
     }
 
     cx.spawn(async (cx) => {

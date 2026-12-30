@@ -19,6 +19,8 @@ from augment.herdr import (
     ensure_herdr_mods_up_to_date,
     install_herdr_assets,
     open_study_in_herdr,
+    request_coach_summary_in_herdr,
+    save_active_notes_in_herdr,
 )
 
 
@@ -291,3 +293,41 @@ def test_notes_save_failure_and_unknown_editor_abort_switch(tmp_path: Path, monk
         r2 = open_study_in_herdr(db, q2, runner=fake_runner, force=True, sleep_fn=lambda _: None)
         assert r2.tab_id == r1.tab_id
         assert db.get_current_quest_id() == q2.id
+
+
+def test_request_coach_summary_and_save_notes_before_complete(tmp_path: Path, monkeypatch) -> None:
+    herdr_home = tmp_path / "herdr-app"
+    monkeypatch.setenv("HERDR_APP_HOME", str(herdr_home))
+
+    state: dict = {
+        "layout": "augment",
+        "spaces": [],
+        "hc_terminals": [],
+        "next_tab": 1,
+        "next_term": 1,
+    }
+    fake_runner = _make_fake_herdr_runner(state)
+
+    with AugmentDB(home=tmp_path / "data") as db:
+        q1 = workflow.add_quest(db, question="Why steer works?", title="Steer")
+        r1 = open_study_in_herdr(db, q1, runner=fake_runner, sleep_fn=lambda _: None)
+
+        # Request summary sends wrap-up prompt to live Coach via `hc send`
+        res = request_coach_summary_in_herdr(db, q1, runner=fake_runner)
+        assert res["ok"] is True
+        assert res["coach_terminal"] == r1.coach_terminal
+        send_calls = [c for c in state["calls"] if c[:2] == ["hc", "send"]]
+        assert len(send_calls) == 1
+        assert send_calls[0][2] == r1.coach_terminal
+        assert "notes.md" in send_calls[0][3]
+
+        # If Coach is working, requesting summary raises CoachBusyError
+        for t in state["hc_terminals"]:
+            if t["address"] == r1.coach_terminal:
+                t["status"] = {"state": "working"}
+        with pytest.raises(CoachBusyError):
+            request_coach_summary_in_herdr(db, q1, runner=fake_runner)
+
+        # save_active_notes_in_herdr auto-saves Vim buffer cleanly before completion
+        saved = save_active_notes_in_herdr(db, runner=fake_runner, sleep_fn=lambda _: None)
+        assert r1.notes_terminal in saved

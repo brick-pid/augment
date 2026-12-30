@@ -1,6 +1,6 @@
-// Augment quest map sidebar (v0.4.0, macOS and Windows):
+// Augment quest map sidebar (v0.5.0, macOS and Windows):
 // Pure ui_state.json reader via readTextFile + watchFolder (0 idle CLI spawns),
-// Single Dojo switching with notes/Coach protection, keyboard nav, semantic theme() only.
+// 3-step learning loop (study -> request Coach summary -> complete), semantic theme() only.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
@@ -11,33 +11,24 @@ import {
 import {
   FILTERS, INSTALL_CMD, STATUS_LIST, batchTouchesSnapshot, defaultDataDir,
   isCoachWorking, isGroupNode, isMissingCliError, joinPath, pickSelectedId,
-  readStorage, readStorageJson, statusMeta, toneColor, visibleQuests, writeStorage,
+  readStorage, readStorageJson, statusMeta, toneColor, tryParseJson,
+  unfoldAncestors, visibleQuests, writeStorage,
 } from "./lib.js";
 
 export default class AugmentMap extends View {
   init(_props, cx) {
-    this.state = null;
-    this.error = null;
-    this.missingCli = false;
-    this.loading = false;
-    this.switchingId = null;
-    this.pendingSwitch = null;
-    this.selectedId = null;
-    this.lastClickId = null;
-    this.lastClickAt = 0;
-    this.filter = "all";
+    Object.assign(this, {
+      state: null, error: null, missingCli: false, loading: false,
+      switchingId: null, summarizingId: null, completingId: null,
+      pendingAction: null, selectedId: null, lastExpandedActiveId: null,
+      lastClickId: null, lastClickAt: 0, filter: "all",
+      scroll: ScrollHandle.new(), handle: cx.focus_handle(),
+      watchPending: null, watchedDir: null, watchGen: 0,
+      watchFailed: false, fallbackStarted: false, lastSnapshotRaw: null, closed: false,
+    });
     const savedCollapsed = readStorageJson("augment.map.collapsed", []);
     this.collapsed = new Set(Array.isArray(savedCollapsed) ? savedCollapsed : []);
     this.dataDir = readStorage("augment.data_dir", null) || null;
-    this.scroll = ScrollHandle.new();
-    this.handle = cx.focus_handle();
-    this.watchPending = null;
-    this.watchedDir = null;
-    this.watchGen = 0;
-    this.watchFailed = false;
-    this.fallbackStarted = false;
-    this.lastSnapshotRaw = null;
-    this.closed = false;
 
     if (checking()) return;
     this.bootstrap(cx);
@@ -57,24 +48,16 @@ export default class AugmentMap extends View {
         try {
           const cmd = await nextCommand();
           if (this.closed) break;
-          if (cmd === "focus") {
-            this.handle.focus();
-            cx.notify();
-          }
-        } catch {
-          break;
-        }
+          if (cmd === "focus") { this.handle.focus(); cx.notify(); }
+        } catch { break; }
       }
     });
   }
 
-  resolveDataDir() {
-    return this.dataDir || defaultDataDir(home(), window()?.platform);
-  }
-
-  snapshotPath() {
-    return joinPath(this.resolveDataDir(), "ui_state.json");
-  }
+  resolveDataDir() { return this.dataDir || defaultDataDir(home(), window()?.platform); }
+  snapshotPath() { return joinPath(this.resolveDataDir(), "ui_state.json"); }
+  isBusy() { return Boolean(this.switchingId || this.summarizingId || this.completingId); }
+  currentRows() { return visibleQuests(this.state?.quests ?? [], this.filter, this.collapsed); }
 
   bootstrap(cx) {
     cx.spawn(async (cx) => {
@@ -87,6 +70,13 @@ export default class AugmentMap extends View {
     this.state = parsed;
     this.error = null;
     this.missingCli = false;
+    const activeId = parsed?.current_quest_id;
+    if (activeId && activeId !== this.lastExpandedActiveId) {
+      this.lastExpandedActiveId = activeId;
+      if (unfoldAncestors(parsed?.quests, activeId, this.collapsed)) {
+        writeStorage("augment.map.collapsed", JSON.stringify([...this.collapsed]));
+      }
+    }
     this.selectedId = pickSelectedId(parsed, this.selectedId);
     if (parsed?.augment_home && parsed.augment_home !== this.dataDir) {
       this.dataDir = parsed.augment_home;
@@ -105,9 +95,7 @@ export default class AugmentMap extends View {
       this.applyLoadedState(parsed, cx);
       cx.notify();
       return true;
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   }
 
   async initViaCliOnce(cx) {
@@ -193,16 +181,15 @@ export default class AugmentMap extends View {
   }
 
   requestStudy(quest, force, cx) {
-    if (!quest || isGroupNode(quest) || this.switchingId) return;
+    if (!quest || isGroupNode(quest) || this.isBusy()) return;
     let coachBusy = false;
     try { coachBusy = isCoachWorking(terminals()); } catch {}
     if (!force && coachBusy) {
-      this.pendingSwitch = { quest, reason: "coach_busy" };
+      this.pendingAction = { type: "study", quest, reason: "coach_busy" };
       cx.notify();
       return;
     }
-
-    this.pendingSwitch = null;
+    this.pendingAction = null;
     this.switchingId = quest.id;
     this.selectedId = quest.id;
     cx.notify();
@@ -213,10 +200,9 @@ export default class AugmentMap extends View {
       try {
         const res = await exec("augment", args);
         if (res.code !== 0) {
-          let parsed = null;
-          try { parsed = JSON.parse(res.stdout); } catch {}
-          if (parsed?.busy && !force) this.pendingSwitch = { quest, reason: "coach_busy" };
-          else if (parsed?.unsaved_editor && !force) this.pendingSwitch = { quest, reason: "unsaved_editor", editor: parsed.unsaved_editor };
+          const parsed = tryParseJson(res.stdout);
+          if (parsed?.busy && !force) this.pendingAction = { type: "study", quest, reason: "coach_busy" };
+          else if (parsed?.unsaved_editor && !force) this.pendingAction = { type: "study", quest, reason: "unsaved_editor", editor: parsed.unsaved_editor };
           else notify({ title: "切换课题失败", body: parsed?.error || (res.stderr || res.stdout || "切换课题失败").trim(), level: "error" });
         }
       } catch (err) {
@@ -229,10 +215,65 @@ export default class AugmentMap extends View {
     });
   }
 
+  requestSummary(quest, cx) {
+    if (!quest || this.isBusy()) return;
+    this.pendingAction = null;
+    this.summarizingId = quest.id;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec("augment", ["_api", "request-summary", quest.id]);
+        const parsed = tryParseJson(res.stdout);
+        if (res.code === 0 && parsed?.ok) {
+          notify({ title: "已通知 Coach 写总结", body: "总结会写入中栏 notes.md，微调后点「完成本节」即可。", level: "success" });
+        } else {
+          notify({ title: "请求总结失败", body: parsed?.error || (res.stderr || res.stdout || "无法联系 Coach").trim(), level: "error" });
+        }
+      } catch (err) {
+        notify({ title: "请求总结失败", body: String(err?.message ?? err), level: "error" });
+      } finally {
+        this.summarizingId = null;
+        cx.notify();
+      }
+    });
+  }
+
+  requestComplete(quest, force, cx) {
+    if (!quest || isGroupNode(quest) || this.isBusy()) return;
+    this.pendingAction = null;
+    this.completingId = quest.id;
+    cx.notify();
+
+    const args = ["_api", "complete", quest.id];
+    if (force) args.push("--force");
+    cx.spawn(async (cx) => {
+      try {
+        const res = await exec("augment", args);
+        const parsed = tryParseJson(res.stdout);
+        if (res.code === 0 && parsed?.ok) {
+          const nextTitle = parsed.next_quest_title ? `，下一题推荐：${parsed.next_quest_title}` : "";
+          notify({ title: "✓ 已完成本节", body: `${quest.title}${nextTitle}`, level: "success" });
+          if (parsed.next_quest_id) this.selectedId = parsed.next_quest_id;
+        } else if (parsed?.unsaved_editor && !force) {
+          this.pendingAction = { type: "complete", quest, reason: "unsaved_editor", editor: parsed.unsaved_editor };
+        } else {
+          notify({ title: "标记完成失败", body: parsed?.error || (res.stderr || res.stdout || "完成失败").trim(), level: "error" });
+        }
+      } catch (err) {
+        notify({ title: "标记完成失败", body: String(err?.message ?? err), level: "error" });
+      } finally {
+        this.completingId = null;
+        this.lastSnapshotRaw = null;
+        await this.readSnapshot(cx);
+        cx.notify();
+      }
+    });
+  }
+
   onRowClick(q, cx) {
     this.handle.focus();
     this.selectedId = q.id;
-    this.pendingSwitch = null;
+    this.pendingAction = null;
     if (isGroupNode(q)) {
       if ((q.children_total ?? 0) > 0 && this.filter === "all") this.toggleCollapse(q.id, cx);
       else cx.notify();
@@ -242,16 +283,8 @@ export default class AugmentMap extends View {
     const isDouble = this.lastClickId === q.id && now - this.lastClickAt <= 400;
     this.lastClickId = q.id;
     this.lastClickAt = now;
-    if (isDouble) {
-      this.lastClickId = null;
-      this.requestStudy(q, false, cx);
-      return;
-    }
+    if (isDouble) { this.lastClickId = null; this.requestStudy(q, false, cx); return; }
     cx.notify();
-  }
-
-  currentRows() {
-    return visibleQuests(this.state?.quests ?? [], this.filter, this.collapsed);
   }
 
   selectByIndex(rows, idx, cx) {
@@ -263,14 +296,19 @@ export default class AugmentMap extends View {
 
   onKeyDown(e, cx) {
     const key = String(e.key ?? "").toLowerCase();
-    if (this.pendingSwitch) {
-      if (key === "escape") { this.pendingSwitch = null; cx.stop_propagation(); cx.notify(); return; }
-      if (key === "enter") { cx.stop_propagation(); this.requestStudy(this.pendingSwitch.quest, true, cx); return; }
+    if (this.pendingAction) {
+      if (key === "escape") { this.pendingAction = null; cx.stop_propagation(); cx.notify(); return; }
+      if (key === "enter") {
+        cx.stop_propagation();
+        if (this.pendingAction.type === "complete") this.requestComplete(this.pendingAction.quest, true, cx);
+        else this.requestStudy(this.pendingAction.quest, true, cx);
+        return;
+      }
     }
     const rows = this.currentRows();
     if (key === "j" || key === "down" || key === "k" || key === "up") {
       if (rows.length) {
-        let idx = rows.findIndex((q) => q.id === this.selectedId);
+        const idx = rows.findIndex((q) => q.id === this.selectedId);
         const delta = key === "j" || key === "down" ? 1 : -1;
         this.selectByIndex(rows, idx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, idx + delta)), cx);
       }
@@ -323,7 +361,10 @@ export default class AugmentMap extends View {
       );
   }
 
-  renderTodayCard(t, stats, recQuest) {
+  renderTodayCard(t, stats, activeQuest, recQuest) {
+    const showActive = Boolean(activeQuest && !isGroupNode(activeQuest) && activeQuest.status === "active");
+    const targetQuest = showActive ? activeQuest : recQuest;
+    const isCompleting = showActive && this.completingId === activeQuest.id;
     return div().flex_none().px(10).pb(8).child(
       v_flex().w_full().p(9).gap(7).rounded(8).border_1().border_color(stats.due_cards > 0 ? t.accent : t.border).bg(t.surface)
         .child(
@@ -337,20 +378,25 @@ export default class AugmentMap extends View {
             .child(div().flex_1().text_size(12).font_semibold().text_color(stats.due_cards > 0 ? t.accent : t.muted).child(stats.due_cards > 0 ? `到期卡片 ${stats.due_cards} 张` : "今日卡片已清空"))
             .child(div().flex_none().px(8).py(2).rounded(5).bg(stats.due_cards > 0 ? t.solid : t.raised).text_size(11).font_medium().text_color(stats.due_cards > 0 ? t.solid_foreground : t.muted).child("复习"))
         )
-        .when(Boolean(recQuest) && !isGroupNode(recQuest), (el) =>
+        .when(Boolean(targetQuest) && !isGroupNode(targetQuest), (el) =>
           el.child(
             h_flex().id("am-today-quest").pt(5).border_t_1().border_color(t.border).items_center().gap(8)
               .child(
-                v_flex().flex_1().min_w(0)
-                  .child(div().text_size(10).text_color(recQuest.status === "ready" ? t.blocked : t.dim).child(recQuest.status === "ready" ? "建议先合并" : "建议继续"))
-                  .child(div().truncate().text_size(11.5).font_medium().text_color(t.foreground).child(recQuest.title))
+                v_flex().flex_1().min_w(0).cursor_pointer()
+                  .on_click((_e, cx) => { this.selectedId = targetQuest.id; cx.notify(); })
+                  .child(div().text_size(10).text_color(showActive ? t.accent : targetQuest.status === "ready" ? t.blocked : t.dim).child(showActive ? "● 当前学习中" : targetQuest.status === "ready" ? "★ 建议先合并" : "下一题建议"))
+                  .child(div().truncate().text_size(11.5).font_medium().text_color(t.foreground).child(targetQuest.title))
               )
               .child(
-                div().id("am-today-go").flex_none().px(8).py(3).rounded(5).bg(t.raised)
-                  .border_1().border_color(t.border).text_size(11).font_medium().text_color(t.foreground)
-                  .cursor_pointer().hover((s) => s.bg(t.hover).border_color(t.accent))
-                  .on_click((_e, cx) => this.requestStudy(recQuest, false, cx))
-                  .child(this.switchingId === recQuest.id ? "切换中" : "开始")
+                showActive
+                  ? div().id("am-today-done").flex_none().px(8).py(3).rounded(5).bg(t.solid).text_size(11).font_medium().text_color(t.solid_foreground)
+                      .when(isCompleting, (b) => b.opacity(0.6))
+                      .when(!isCompleting, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.requestComplete(activeQuest, false, cx)))
+                      .child(isCompleting ? "完成中" : "完成")
+                  : div().id("am-today-go").flex_none().px(8).py(3).rounded(5).bg(t.raised).border_1().border_color(t.border).text_size(11).font_medium().text_color(t.foreground)
+                      .cursor_pointer().hover((s) => s.bg(t.hover).border_color(t.accent))
+                      .on_click((_e, cx) => this.requestStudy(targetQuest, false, cx))
+                      .child(this.switchingId === targetQuest.id ? "切换中" : "开始")
               )
           )
         )
@@ -358,18 +404,23 @@ export default class AugmentMap extends View {
   }
 
   renderConfirmBanner(t) {
-    const isUnsaved = this.pendingSwitch.reason === "unsaved_editor";
+    const isUnsaved = this.pendingAction.reason === "unsaved_editor";
+    const isComplete = this.pendingAction.type === "complete";
     const heading = isUnsaved
-      ? `检测到 ${this.pendingSwitch.editor} 正在编辑 notes.md，请先保存后再切换`
+      ? `检测到 ${this.pendingAction.editor} 正在编辑 notes.md，请先保存后再${isComplete ? "完成" : "切换"}`
       : "Coach 正在回答，确认切换课题？";
     return div().flex_none().px(10).pb(8).child(
       v_flex().w_full().p(9).gap(6).rounded(8).border_1().border_color(t.blocked).bg(t.surface)
         .child(div().text_size(11.5).font_semibold().text_color(t.blocked).child(heading))
-        .child(div().truncate().text_size(11).text_color(t.muted).child(`目标：${this.pendingSwitch.quest.title}`))
+        .child(div().truncate().text_size(11).text_color(t.muted).child(`目标：${this.pendingAction.quest.title}`))
         .child(
           h_flex().gap(6).justify_end()
-            .child(div().id("am-confirm-cancel").px(8).py(3).rounded(5).bg(t.raised).text_size(11).text_color(t.foreground).cursor_pointer().on_click((_e, cx) => { this.pendingSwitch = null; cx.notify(); }).child("取消"))
-            .child(div().id("am-confirm-ok").px(8).py(3).rounded(5).bg(t.solid).text_size(11).font_medium().text_color(t.solid_foreground).cursor_pointer().on_click((_e, cx) => this.requestStudy(this.pendingSwitch.quest, true, cx)).child(isUnsaved ? "已保存，继续切换" : "确认切换"))
+            .child(div().id("am-confirm-cancel").px(8).py(3).rounded(5).bg(t.raised).text_size(11).text_color(t.foreground).cursor_pointer().on_click((_e, cx) => { this.pendingAction = null; cx.notify(); }).child("取消"))
+            .child(
+              div().id("am-confirm-ok").px(8).py(3).rounded(5).bg(t.solid).text_size(11).font_medium().text_color(t.solid_foreground).cursor_pointer()
+                .on_click((_e, cx) => isComplete ? this.requestComplete(this.pendingAction.quest, true, cx) : this.requestStudy(this.pendingAction.quest, true, cx))
+                .child(isUnsaved ? (isComplete ? "已保存，完成本节" : "已保存，继续切换") : "确认切换")
+            )
         )
     );
   }
@@ -409,31 +460,49 @@ export default class AugmentMap extends View {
         el.child(div().flex_none().text_size(10.5).text_color(q.status === "ready" ? t.blocked : t.dim).child(`${q.children_done ?? q.children_passed ?? 0}/${q.children_total}`))
       )
       .when((q.cards_count ?? 0) > 0 && !q.needs_rework, (el) =>
-        el.child(
-          div().flex_none().px(5).py(1).rounded(4).bg(t.surface).text_size(10)
-            .text_color((q.due_cards_count ?? 0) > 0 ? t.working : t.dim)
-            .child((q.due_cards_count ?? 0) > 0 ? `到期${q.due_cards_count}` : `卡${q.cards_count}`)
-        )
+        el.child(div().flex_none().px(5).py(1).rounded(4).bg(t.surface).text_size(10).text_color((q.due_cards_count ?? 0) > 0 ? t.working : t.dim).child((q.due_cards_count ?? 0) > 0 ? `到期${q.due_cards_count}` : `卡${q.cards_count}`))
       );
   }
 
-  renderDetailBar(t, selectedQuest) {
+  renderDetailBar(t, selectedQuest, activeId) {
     const meta = statusMeta(selectedQuest.status);
     const isGroup = isGroupNode(selectedQuest);
-    const busy = this.switchingId === selectedQuest.id;
+    const isCurrentActive = !isGroup && selectedQuest.id === activeId && selectedQuest.status === "active" && (selectedQuest.children_total ?? 0) === 0;
+    const busy = this.isBusy();
+    const startLabel = selectedQuest.status === "ready" ? "开始合并" : selectedQuest.status === "done" ? "重新复习" : "开始学习";
+
     return v_flex().flex_none().px(10).py(8).gap(6).bg(t.surface)
       .child(
         h_flex().items_center().gap(6)
           .child(div().text_size(11).font_semibold().text_color(toneColor(t, meta.tone)).child(`${meta.icon} ${meta.label}`))
-          .when((selectedQuest.children_total ?? 0) > 0, (el) =>
-            el.child(div().text_size(10.5).text_color(t.dim).child(`子题 ${selectedQuest.children_done ?? selectedQuest.children_passed ?? 0}/${selectedQuest.children_total}`))
-          )
-          .when(!isGroup, (el) =>
-            el.child(div().text_size(10.5).text_color((selectedQuest.study_minutes ?? 0) >= 30 ? t.working : t.dim).child(`已学 ${selectedQuest.study_minutes ?? 0} 分钟`))
-          )
+          .when((selectedQuest.children_total ?? 0) > 0, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(`子题 ${selectedQuest.children_done ?? selectedQuest.children_passed ?? 0}/${selectedQuest.children_total}`)))
+          .when(!isGroup, (el) => el.child(div().text_size(10.5).text_color((selectedQuest.study_minutes ?? 0) >= 30 ? t.working : t.dim).child(`已学 ${selectedQuest.study_minutes ?? 0} 分钟`)))
       )
       .child(div().text_size(11.5).text_color(t.foreground).child(selectedQuest.question))
-      .when(!isGroup, (el) =>
+      .when(isCurrentActive, (el) =>
+        el.child(
+          v_flex().gap(6).pt(2)
+            .child(div().text_size(10.5).text_color(t.dim).child("聊懂后点「让 Coach 写总结」，微调笔记后点「完成本节」"))
+            .child(
+              h_flex().gap(6)
+                .child(
+                  h_flex().id("am-coach-summary").flex_1().h(28).px(8).items_center().justify_center().rounded(6)
+                    .bg(t.raised).border_1().border_color(t.accent).text_size(11).font_medium().text_color(t.accent)
+                    .when(busy, (b) => b.opacity(0.6))
+                    .when(!busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.selected)).on_click((_e, cx) => this.requestSummary(selectedQuest, cx)))
+                    .child(this.summarizingId === selectedQuest.id ? "发送中…" : "让 Coach 写总结")
+                )
+                .child(
+                  h_flex().id("am-complete-quest").flex_none().h(28).px(10).items_center().justify_center().rounded(6)
+                    .bg(t.solid).text_size(11.5).font_medium().text_color(t.solid_foreground)
+                    .when(busy, (b) => b.opacity(0.6))
+                    .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.requestComplete(selectedQuest, false, cx)))
+                    .child(this.completingId === selectedQuest.id ? "完成中…" : "完成本节")
+                )
+            )
+        )
+      )
+      .when(!isGroup && !isCurrentActive, (el) =>
         el.child(
           h_flex().items_center().justify_between().pt(2)
             .child(div().text_size(10.5).text_color(selectedQuest.needs_rework ? t.blocked : t.dim).child(selectedQuest.needs_rework ? "有卡片连续重来，建议回炉" : "回车或双击开始"))
@@ -441,7 +510,7 @@ export default class AugmentMap extends View {
               div().id("am-start-study").px(10).py(4).rounded(6).bg(t.solid).text_size(11.5).font_medium().text_color(t.solid_foreground)
                 .when(busy, (b) => b.opacity(0.6))
                 .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.requestStudy(selectedQuest, false, cx)))
-                .child(busy ? "切换中…" : selectedQuest.status === "ready" ? "开始合并" : "开始学习")
+                .child(this.switchingId === selectedQuest.id ? "切换中…" : startLabel)
             )
         )
       );
@@ -452,15 +521,16 @@ export default class AugmentMap extends View {
     const stats = this.state?.stats ?? { due_cards: 0, total_cards: 0, total_quests: 0, ready_quests: 0, rework_quests: 0, reviews_today: 0 };
     const quests = this.state?.quests ?? [];
     const activeId = this.state?.current_quest_id ?? null;
+    const activeQuest = quests.find((q) => q.id === activeId) ?? null;
     const recQuest = quests.find((q) => q.id === this.state?.today_recommended_quest_id) ?? null;
-    const selectedQuest = quests.find((q) => q.id === this.selectedId) ?? quests.find((q) => q.id === activeId) ?? null;
+    const selectedQuest = quests.find((q) => q.id === this.selectedId) ?? activeQuest ?? null;
     const rows = this.currentRows();
 
     return v_flex().id("augment-map-root").track_focus(this.handle).on_key_down((e, cx) => this.onKeyDown(e, cx))
       .size_full().bg(t.chrome).text_color(t.foreground)
       .child(this.renderHeader(t, stats))
-      .child(this.renderTodayCard(t, stats, recQuest))
-      .when(Boolean(this.pendingSwitch), (el) => el.child(this.renderConfirmBanner(t)))
+      .child(this.renderTodayCard(t, stats, activeQuest, recQuest))
+      .when(Boolean(this.pendingAction), (el) => el.child(this.renderConfirmBanner(t)))
       .child(
         h_flex().flex_none().px(10).pb(6).gap(4).children(
           FILTERS.map((f) => {
@@ -502,7 +572,7 @@ export default class AugmentMap extends View {
           )
       )
       .child(div().flex_none().h(1).w_full().bg(t.border))
-      .when(Boolean(selectedQuest), (el) => el.child(this.renderDetailBar(t, selectedQuest)))
+      .when(Boolean(selectedQuest), (el) => el.child(this.renderDetailBar(t, selectedQuest, activeId)))
       .child(div().flex_none().h(1).w_full().bg(t.border))
       .child(
         v_flex().flex_none().px(10).py(6).gap(4).bg(t.chrome)

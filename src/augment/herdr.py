@@ -583,6 +583,67 @@ def _sweep_extra_coaches(keep_address: str | None, runner: RunnerFn) -> list[str
     return killed
 
 
+def save_active_notes_in_herdr(
+    db: AugmentDB,
+    *,
+    force: bool = False,
+    runner: RunnerFn = default_runner,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> list[str]:
+    """Auto-save any open Vim/Neovim notes.md buffer in Herdr before completing or switching."""
+    notes_terms = _list_hc_terminals_by_role("notes", runner, include_all=False)
+    addrs = [str(t.get("address") or "") for t in notes_terms if t.get("state") == "live"]
+    saved_notes_term = db.get_meta("herdr_notes_terminal")
+    if saved_notes_term and saved_notes_term not in addrs:
+        addrs.append(saved_notes_term)
+    return _save_notes_before_switch(addrs, force=force, runner=runner, sleep_fn=sleep_fn)
+
+
+def request_coach_summary_in_herdr(
+    db: AugmentDB,
+    quest: Quest,
+    *,
+    runner: RunnerFn = default_runner,
+) -> dict[str, Any]:
+    """Send a one-click wrap-up prompt to the live Coach terminal so it drafts notes.md + cards."""
+    sync_coach_instructions(db, quest)
+    coaches = [t for t in _list_hc_terminals_by_role("coach", runner, include_all=False) if t.get("state") == "live"]
+    target: dict[str, Any] | None = None
+    for c in coaches:
+        if (c.get("labels") or {}).get("augment.quest") == quest.id:
+            target = c
+            break
+    if target is None:
+        saved_addr = db.get_meta("herdr_coach_terminal")
+        if saved_addr:
+            info = _get_hc_terminal(saved_addr, runner)
+            if info and info.get("state") == "live":
+                target = info
+    if target is None and len(coaches) == 1:
+        target = coaches[0]
+    if target is None:
+        raise HerdrError("当前没有运行中的 Coach，请先点「开始学习」打开练功房。")
+
+    addr = str(target.get("address") or "")
+    if _terminal_is_working(target):
+        raise CoachBusyError(addr, "Coach 正在回答中，请等它回复完再请求写总结。")
+
+    prompt = (
+        f"我懂了，准备结束课题「{quest.title}」(`{quest.id}`)。请读取最新的 AGENTS.md 并帮我一步收尾："
+        "1) 基于我们刚才讨论的核心动机（Motivation）与实现机制（Mechanism），先起草一份精炼总结写入本目录的 notes.md"
+        "（务必保留我已手写的内容，方便我在中栏直接微调）；"
+        "2) 提炼 1–2 张核心复习卡片（思想卡/结构卡）列出，等我确认后写入 FSRS 复习库。"
+        "我微调完笔记后会在左栏点「完成本节」结束学习。"
+    )
+    sent = runner(["hc", "send", addr, prompt])
+    if sent.returncode != 0:
+        detail = (sent.stderr or sent.stdout or f"exit {sent.returncode}").strip()
+        raise HerdrError(f"向 Coach 发送收尾请求失败: {detail}")
+
+    runner(["herdr-app", "do", "pane.focus", "--terminal", addr])
+    return {"ok": True, "quest_id": quest.id, "coach_terminal": addr}
+
+
 def _cleanup_replaced_terminals(old_terminals: list[str], keep: set[str], runner: RunnerFn) -> None:
     """Clean up detached hc terminals whose panes were just replaced."""
     for addr in old_terminals:

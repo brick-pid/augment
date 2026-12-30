@@ -746,6 +746,81 @@ def api_suggest_parent(
         typer.echo(result.model_dump_json())
 
 
+@api_app.command("request-summary")
+def api_request_summary(
+    quest_ref: Annotated[Optional[str], typer.Argument(help="课题 ID；留空取当前学习课题")] = None,
+) -> None:
+    """向当前运行中的 Coach 发送一键收尾请求（起草总结写入 notes.md + 提炼核心卡片）。"""
+    from augment.herdr import CoachBusyError, HerdrError, request_coach_summary_in_herdr
+
+    with _open_db() as db:
+        try:
+            ref = quest_ref or db.get_current_quest_id()
+            if not ref:
+                raise ValueError("当前没有进行中的课题。")
+            quest = db.resolve_quest(ref)
+            res = request_coach_summary_in_herdr(db, quest)
+        except CoachBusyError as exc:
+            typer.echo(json.dumps({"ok": False, "busy": True, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(2) from exc
+        except (KeyError, ValueError, HerdrError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        typer.echo(json.dumps(res, ensure_ascii=False))
+
+
+@api_app.command("complete")
+def api_complete(
+    quest_ref: Annotated[str, typer.Argument(help="要标记完成的叶子课题 ID")],
+    force: Annotated[bool, typer.Option("--force", "-f", help="忽略未识别编辑器提醒直接完成")] = False,
+    no_herdr: Annotated[bool, typer.Option("--no-herdr", help="不操作 Herdr 笔记编辑器")] = False,
+) -> None:
+    """保存 notes.md、同步总结为结论并将课题标记为已完成，返回下一题建议。"""
+    from augment import workflow
+    from augment.herdr import HerdrError, NotesSaveError, NotesUnsavedError, save_active_notes_in_herdr
+
+    with _open_db() as db:
+        if not no_herdr:
+            try:
+                save_active_notes_in_herdr(db, force=force)
+            except NotesUnsavedError as exc:
+                typer.echo(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "unsaved_editor": exc.editor,
+                            "notes_terminal": exc.notes_terminal,
+                            "error": str(exc),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                raise typer.Exit(3) from exc
+            except (NotesSaveError, HerdrError) as exc:
+                typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+                raise typer.Exit(1) from exc
+
+        try:
+            updated, parent, next_id = workflow.complete_quest_from_notes(db, quest_ref)
+        except (KeyError, ValueError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+
+        next_q = db.get_quest(next_id) if next_id else None
+        typer.echo(
+            json.dumps(
+                {
+                    "ok": True,
+                    "quest": updated.model_dump(),
+                    "parent": parent.model_dump() if parent else None,
+                    "next_quest_id": next_id,
+                    "next_quest_title": next_q.title if next_q else None,
+                },
+                ensure_ascii=False,
+            )
+        )
+
+
 @api_app.command("due")
 def api_due(limit: Annotated[int, typer.Option("--limit", help="返回数量上限")] = 50) -> None:
     """返回到期卡片列表与 FSRS 间隔预览。"""

@@ -122,3 +122,23 @@ export function readStorageJson(key, fallback) {
     return fallback;
   }
 }
+
+export function tryParseJson(text) {
+  try {
+    return text ? JSON.parse(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function unfoldAncestors(quests, activeId, collapsed) {
+  if (!activeId || !Array.isArray(quests)) return false;
+  const byId = new Map(quests.map((q) => [q.id, q]));
+  let cur = byId.get(activeId);
+  let changed = false;
+  while (cur?.parent_id) {
+    if (collapsed.delete(cur.parent_id)) changed = true;
+    cur = byId.get(cur.parent_id);
+  }
+  return changed;
+}

@@ -249,13 +249,38 @@ def test_coach_instructions_enforce_confirm_and_readonly_notes(tmp_path: Path) -
         instructions = render_coach_instructions(db, q)
         assert "augment _coach" in instructions
         assert "确认" in instructions
-        assert "严禁编辑 `notes.md`" in instructions
-        assert "notes.md" in instructions and "绝不修改" in instructions
+        assert "notes.md" in instructions and "保留用户已手写的内容" in instructions
         assert "动机" in instructions and "实现机制即可通关" in instructions
         assert "假设与边界为可选延伸" in instructions
         # Auto mode preserved on default agy launch
         argv = build_coach_argv(db, q, agent="agy", platform="darwin")
         assert "agy" in argv[2] and "-i" in argv[2]
+
+
+def test_complete_quest_from_notes_and_extract_conclusion(tmp_path: Path) -> None:
+    with AugmentDB(home=tmp_path) as db:
+        ensure_seeded(db)
+        q = workflow.prepare_study(db, "react-vs-cot")
+        notes_path = tmp_path / "quests" / q.id / "notes.md"
+
+        # Blank template produces a clean fallback conclusion
+        blank_conc = workflow.extract_conclusion_from_notes(notes_path)
+        assert "已完成学习" in blank_conc
+
+        # Populated notes.md extracts meaningful lines without HTML comments or empty stubs
+        notes_path.write_text(
+            "# ReAct\n\n> 问题：测试\n\n<!-- comment -->\n\n## 2. 讲回去草稿\n\n"
+            "- 动机（为什么这样设计）：交替耦合减少长程规划漂移。\n"
+            "- 机制（具体怎么实现）：Thought -> Action -> Observation 闭环。\n"
+            "- 延伸追问（可选：假设 / 边界 / Follow-up）：\n",
+            encoding="utf-8",
+        )
+        updated, _parent, next_id = workflow.complete_quest_from_notes(db, q.id)
+        assert updated.status == QuestStatus.DONE
+        assert "交替耦合减少长程规划漂移" in updated.conclusion
+        assert "Thought -> Action -> Observation" in updated.conclusion
+        assert "comment" not in updated.conclusion
+        assert next_id == "reflexion-credit"
 
 
 def test_migration_todo_with_children_to_split_and_study_rejects_groups(tmp_path: Path) -> None:

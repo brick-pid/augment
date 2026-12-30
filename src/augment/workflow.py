@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
+import re
 from typing import Iterable
 
 from augment.coach import SUPPORTED_AGENTS, normalize_agent_name, sync_coach_instructions
@@ -16,9 +18,12 @@ from augment.models import (
     QuestStatus,
     ReviewLogRecord,
 )
+from augment.paths import quest_dir
 from augment.workspace import ensure_quest_workspace, sync_quest_and_parent_files
 
 MAX_CARD_ANSWER_CHARS = 120
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_EMPTY_BULLET_RE = re.compile(r"^[-*]\s*[^:：]{1,32}(?:（[^）]*）|\([^)]*\))?[:：]\s*$")
 
 
 def validate_card_quality(question: str, answer: str) -> None:
@@ -293,6 +298,82 @@ def merge_quest(
         sync_coach_instructions(db, parent)
     db.export_ui_state(now=now)
     return updated, parent
+
+
+def extract_conclusion_from_notes(notes_path: Path, *, max_chars: int = 800) -> str:
+    """Extract a concise non-empty conclusion from notes.md, ignoring blank template stubs."""
+    if not notes_path.is_file():
+        return "已完成学习与对话复盘（可在 notes.md 中补充总结）。"
+
+    raw = _HTML_COMMENT_RE.sub("", notes_path.read_text(encoding="utf-8"))
+    meaningful: list[str] = []
+    pending_heading: str | None = None
+
+    for raw_line in raw.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("# "):
+            continue
+        if line.startswith("> 问题：") or line.startswith("> 问题:"):
+            continue
+        if line.startswith("##"):
+            pending_heading = line
+            continue
+        if _EMPTY_BULLET_RE.match(line):
+            continue
+        if pending_heading is not None:
+            meaningful.append(pending_heading)
+            pending_heading = None
+        meaningful.append(line)
+
+    if not meaningful:
+        return "已完成学习与对话复盘（可在 notes.md 中补充总结）。"
+
+    text = "\n".join(meaningful).strip()
+    if len(text) > max_chars:
+        text = text[: max_chars - 1].rstrip() + "…"
+    return text
+
+
+def complete_quest_from_notes(
+    db: AugmentDB,
+    quest_ref: str,
+    *,
+    now: datetime | None = None,
+) -> tuple[Quest, Quest | None, str | None]:
+    """Complete a leaf quest directly from notes.md (one-click '完成本节' flow)."""
+    quest = db.resolve_quest(quest_ref)
+    if quest.kind in {QuestKind.GOAL, QuestKind.DOMAIN}:
+        raise ValueError(f"「{quest.title}」是分组节点，不能直接标记完成。")
+    if db.get_children(quest.id):
+        raise ValueError("该课题已拆出子题，请等子题全部完成后使用 merge 合并。")
+
+    notes_path = quest_dir(quest.id, db.home) / "notes.md"
+    conclusion = extract_conclusion_from_notes(notes_path)
+
+    if quest.status == QuestStatus.TODO:
+        quest = db.transition_status(quest.id, QuestStatus.ACTIVE, now=now, sync_ui=False)
+    elif quest.status == QuestStatus.PARKED:
+        quest = resume_quest(db, quest.id, now=now, sync_ui=False)
+
+    if quest.status == QuestStatus.DONE:
+        updated = db.transition_status(
+            quest.id,
+            QuestStatus.DONE,
+            conclusion=conclusion,
+            flush_timer=True,
+            now=now,
+            sync_ui=False,
+        )
+        sync_quest_and_parent_files(db, updated.id)
+        sync_coach_instructions(db, updated)
+        parent = db.get_quest(updated.parent_id) if updated.parent_id else None
+        db.export_ui_state(now=now)
+        return updated, parent, db.recommend_quest_id()
+
+    updated, parent = pass_quest(db, quest.id, conclusion=conclusion, now=now)
+    return updated, parent, db.recommend_quest_id()
 
 
 def park_quest(db: AugmentDB, quest_ref: str, *, now: datetime | None = None) -> Quest:

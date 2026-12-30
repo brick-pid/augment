@@ -10,11 +10,11 @@ From left to right, the window uses the native system title bar and splits horiz
 
 1. **Left sidebar (`augment-map`, 296 px, resizable 220–480 px, `chrome` background):**
    - **Header**: `Augment 练功房`, subtitle `Coach <agent> · N 课题`, `+ 课题` button, and `↻` refresh button.
-   - **"今日" card**: Due-card count with `复习` button, today's review count, and a recommended next quest (`ready` > `active` > next leaf `todo`) with one-click `开始` button.
-   - **Inline guard banner (conditional)**: Appears when switching quests while Coach is `working` or while an unrecognized editor has `notes.md` open (`取消` / `确认切换`).
+   - **"今日" card**: Due-card count with `复习` button, today's review count, and either the active quest (`● 当前学习中` + quick `完成`) or the next recommended quest (`下一题建议` + `开始`).
+   - **Inline guard banner (conditional)**: Appears when switching/completing quests while Coach is `working` or while an unrecognized editor has `notes.md` open (`取消` / `确认`).
    - **Filter strip**: `全部` / `进行中` / `待合并` / `已通关`.
-   - **Scrollable quest tree**: Indented rows (`depth * 12` px) with fold chevrons (`▾`/`▸`), 6 distinct status icons (`○` 未开始 `dim`, `●` 学习中 `accent`, `◇` 已拆题 `working`, `★` 待合并 `blocked`, `✓` 已通关 `done`, `◌` 已搁置 `muted`), `回炉` badge when a card hits 2 consecutive Again ratings, child completion ratio (`2/3`), and card/due count chips.
-   - **Selected quest footer card**: Shows the selected quest's status, child progress, cumulative study minutes, full core question, rework hint, and a primary `开始学习` / `开始合并` button (omitted for goal/domain containers).
+   - **Scrollable quest tree**: Indented rows (`depth * 12` px) with auto-expanded active ancestors, fold chevrons (`▾`/`▸`), 6 distinct status icons (`○` 未开始 `dim`, `●` 学习中 `accent`, `◇` 已拆题 `working`, `★` 待合并 `blocked`, `✓` 已通关 `done`, `◌` 已搁置 `muted`), `回炉` badge when a card hits 2 consecutive Again ratings, child completion ratio (`2/3`), and card/due count chips.
+   - **Selected quest footer card**: For the active leaf quest, shows `让 Coach 写总结` (sends wrap-up prompt so Coach drafts summary into `notes.md` with Vim live `autoread` + proposes core FSRS cards) and `完成本节` (auto-saves `notes.md`, records summary as conclusion, marks `done`, and surfaces the next quest). For other quests, shows `开始学习` / `开始合并` / `重新复习`.
    - **Legend & shortcuts footer**: Compact 6-icon status legend, keyboard hint (`j/k 移动 · ↵ 学习 · a 加题 · r 复习`), and `回默认视图`.
 2. **Single Dojo workspace (`main`, remaining width, `{ "tab": "active" }`):**
    - The `Augment` space preserves a **single tab named `练功房`** across quest switches (replacing only the inner panes without closing the tab) with two side-by-side panes (1 px gap, `accent` focus border, 0.12 veil, 32 px `sheet-pane` headers):

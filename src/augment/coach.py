@@ -141,8 +141,9 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
    - 质量门禁：问题必须且只能包含 **1 个问号**；答案不超过 **120 字**。
 6. **执行写命令前必须先经用户确认**：
    - 调用任何会修改状态的 `augment _coach` 写命令前，必须先在对话中列出拟变更内容，**等待用户明确回复确认后再执行**。
-7. **严禁编辑 `notes.md`**：
-   - `notes.md` 只由用户本人书写与整理；你可以只读查看 `notes.md` 了解用户的思路，但**绝不修改、追加或覆写 `notes.md`**。
+7. **`notes.md` 的协作边界（学习中不乱改，收尾时可帮写总结草稿）**：
+   - 平时讨论过程中不要擅自改动 `notes.md`；
+   - 当用户说「懂了 / 帮我写总结 / 帮我收尾」或点击左栏「让 Coach 写总结」时，基于刚才讨论的核心**动机 + 实现机制**与卡片，直接把一份精炼的总结草稿写入 `notes.md`（**务必保留用户已手写的内容**，不要清空覆盖），方便用户在中栏微调；同时列出拟写入的 1–2 张复习卡片等用户确认，微调完后用户点左栏「完成本节」或回复确认即可通关。
 
 ## 当前课题上下文
 
@@ -333,10 +334,12 @@ def build_notes_argv(
     *,
     platform: str | None = None,
 ) -> list[str]:
-    """Build cross-platform command argv for the middle pane ($EDITOR notes.md + lab/ shell).
+    """Build macOS or Windows command argv for the middle pane ($EDITOR notes.md + lab/ shell).
 
-    Marks active editor state via `hc label $HC_TERMINAL_ID augment.editor=<name|shell>`
-    so switching quests can safely auto-save Vim/Neovim or prompt for other editors.
+    - Marks active editor state via `hc label $HC_TERMINAL_ID augment.editor=<name|shell>`
+      so switching/completing quests can safely auto-save Vim/Neovim or prompt for other editors.
+    - Enables `autoread` + `checktime` for Vim/Neovim so Coach wrap-up summaries written to
+      `notes.md` appear live in the middle pane without manual reload.
     """
     plat = (platform or sys.platform).lower()
     if plat.startswith("win"):
@@ -352,8 +355,9 @@ def build_notes_argv(
             "$edParts = $ed -split '\\s+'; "
             "$edName = [System.IO.Path]::GetFileNameWithoutExtension($edParts[0]).ToLower(); "
             "if ($env:HC_TERMINAL_ID) { hc label $env:HC_TERMINAL_ID \"augment.editor=$edName\" 2>$null }; "
-            "if ($edParts.Length -gt 1) { & $edParts[0] @($edParts[1..($edParts.Length-1)] + 'notes.md') } "
-            "else { & $edParts[0] notes.md }; "
+            "$extraArgs = if ($edName -in 'vim','nvim') { @('-c', 'set autoread updatetime=800', '-c', 'autocmd FocusGained,BufEnter,CursorHold,CursorHoldI * silent! checktime') } else { @() }; "
+            "$baseArgs = if ($edParts.Length -gt 1) { $edParts[1..($edParts.Length-1)] } else { @() }; "
+            "& $edParts[0] @($baseArgs + $extraArgs + @('notes.md')); "
             "if ($env:HC_TERMINAL_ID) { hc label $env:HC_TERMINAL_ID 'augment.editor=shell' 2>$null }; "
             "} else { Get-Content quest.md }; "
             f"Write-Host ''; Write-Host {title_line}; Write-Host {hint_line}; Get-ChildItem"
@@ -375,7 +379,9 @@ def build_notes_argv(
         'if [ -n "$ed" ]; then '
         'ed_bin="${ed%% *}"; ed_name="${ed_bin##*/}"; '
         '[ -n "$HC_TERMINAL_ID" ] && [ -n "$hc_bin" ] && "$hc_bin" label "$HC_TERMINAL_ID" "augment.editor=$ed_name" >/dev/null 2>&1 || true; '
-        'eval "$ed notes.md"; '
+        'if [ "$ed_name" = "vim" ] || [ "$ed_name" = "nvim" ]; then '
+        'eval "$ed -c \'set autoread updatetime=800\' -c \'autocmd FocusGained,BufEnter,CursorHold,CursorHoldI * silent! checktime\' notes.md"; '
+        'else eval "$ed notes.md"; fi; '
         '[ -n "$HC_TERMINAL_ID" ] && [ -n "$hc_bin" ] && "$hc_bin" label "$HC_TERMINAL_ID" "augment.editor=shell" >/dev/null 2>&1 || true; '
         "else cat quest.md; fi"
     )
