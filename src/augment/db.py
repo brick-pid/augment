@@ -95,6 +95,8 @@ CREATE TABLE IF NOT EXISTS quests (
     order_index INTEGER NOT NULL DEFAULT 0,
     study_seconds INTEGER NOT NULL DEFAULT 0,
     active_session_started_at TEXT,
+    heptabase_card_id TEXT,
+    heptabase_whiteboard_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -192,6 +194,8 @@ def _row_to_quest(row: sqlite3.Row) -> Quest:
         active_session_started_at=(
             row["active_session_started_at"] if "active_session_started_at" in row.keys() else None
         ),
+        heptabase_card_id=row["heptabase_card_id"] if "heptabase_card_id" in row.keys() else None,
+        heptabase_whiteboard_id=row["heptabase_whiteboard_id"] if "heptabase_whiteboard_id" in row.keys() else None,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
@@ -260,6 +264,10 @@ class AugmentDB:
             self.conn.execute("ALTER TABLE quests ADD COLUMN study_seconds INTEGER NOT NULL DEFAULT 0")
         if "active_session_started_at" not in q_cols:
             self.conn.execute("ALTER TABLE quests ADD COLUMN active_session_started_at TEXT")
+        if "heptabase_card_id" not in q_cols:
+            self.conn.execute("ALTER TABLE quests ADD COLUMN heptabase_card_id TEXT")
+        if "heptabase_whiteboard_id" not in q_cols:
+            self.conn.execute("ALTER TABLE quests ADD COLUMN heptabase_whiteboard_id TEXT")
 
         c_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(cards)").fetchall()}
         if "consecutive_again" not in c_cols:
@@ -393,6 +401,33 @@ class AugmentDB:
             (chosen,),
         ).fetchall()
         return {str(r["quest_id"]): str(r["session_id"]) for r in rows}
+
+    def set_quest_heptabase(
+        self,
+        quest_id: str,
+        card_id: str,
+        *,
+        whiteboard_id: str | None = None,
+        sync_ui: bool = True,
+    ) -> Quest:
+        """Bind a synced Heptabase note card (and optional whiteboard) to a quest."""
+        existing = self.get_quest(quest_id)
+        if existing is None:
+            raise KeyError(f"课题不存在: {quest_id}")
+        clean_card = card_id.strip()
+        if not clean_card:
+            raise ValueError("card_id 不能为空。")
+        clean_wb = whiteboard_id.strip() if whiteboard_id and whiteboard_id.strip() else existing.heptabase_whiteboard_id
+        self.conn.execute(
+            "UPDATE quests SET heptabase_card_id = ?, heptabase_whiteboard_id = ?, updated_at = ? WHERE id = ?",
+            (clean_card, clean_wb, iso_utc(), quest_id),
+        )
+        self.conn.commit()
+        if sync_ui:
+            self.export_ui_state()
+        updated = self.get_quest(quest_id)
+        assert updated is not None
+        return updated
 
     # ------------------------------------------------------------------
     # ID generation
@@ -975,6 +1010,8 @@ class AugmentDB:
                     study_minutes=_live_study_seconds(q, ts) // 60,
                     has_coach_session=bool(bound_sid),
                     coach_session_id=bound_sid,
+                    heptabase_card_id=q.heptabase_card_id,
+                    heptabase_whiteboard_id=q.heptabase_whiteboard_id,
                     quest_dir=str(qdir),
                     quest_path=str(qdir / "quest.md"),
                     notes_path=str(qdir / "notes.md"),

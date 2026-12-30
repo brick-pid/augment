@@ -1,6 +1,6 @@
 [project]
 name = "augment"
-version = "0.6.0"
+version = "0.7.0"
 description = "Algorithmic thinking dojo running on Herdr (macOS and Windows)"
 readme = "README.md"
 license = { text = "MIT" }

@@ -107,6 +107,8 @@ class Quest(BaseModel):
     order_index: int = 0
     study_seconds: int = 0
     active_session_started_at: str | None = None
+    heptabase_card_id: str | None = None
+    heptabase_whiteboard_id: str | None = None
     created_at: str = Field(default_factory=iso_utc)
     updated_at: str = Field(default_factory=iso_utc)
 
@@ -165,6 +167,8 @@ class UiQuestNode(BaseModel):
     study_minutes: int = 0
     has_coach_session: bool = False
     coach_session_id: str | None = None
+    heptabase_card_id: str | None = None
+    heptabase_whiteboard_id: str | None = None
     quest_dir: str
     quest_path: str
     notes_path: str

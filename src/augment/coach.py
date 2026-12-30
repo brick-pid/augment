@@ -145,6 +145,15 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 7. **`notes.md` 的协作边界（学习中不乱改，收尾时帮写总结草稿）**：
    - 平时讨论过程中不要擅自改动 `notes.md`；
    - 当用户触发「提炼总结」时，基于刚才讨论的核心**动机 + 实现机制**，把精炼总结写入 `notes.md`（**务必保留用户已手写的内容**，不要清空覆盖），方便用户在中栏微调；同时提炼 1–2 张核心复习卡片存入 FSRS 库，并调用 `augment _coach pass` 将当前课题标记为已完成（若课题已通关，则仅补充 `notes.md` 与新卡片，保持 `done` 状态）。
+8. **Heptabase 知识库同步（当会话中可用 `heptabase-mcp` 时自动生效）**：
+   - 若当前会话未挂载 `heptabase-mcp`，直接跳过此步，不报错。
+   - 若可用，在执行「提炼总结」时把本课题同步为 **1 张 Heptabase 笔记卡**（Hepta Markdown，以精炼 `# 标题` 开头，包含：核心问题、动机 Motivation、实现机制 Mechanism、核心复习问答，以及可选延伸/参考资料）：
+     - **首次同步（`Heptabase 卡片 ID` 为空）**：
+       1. 先调用 `read_space_instructions`（遵循用户自己的 Space Instructions 分类与白板放置规则）；
+       2. 调用 `create_object(objectType="card", content=...)` 创建笔记卡；
+       3. 按 Space Instructions 选出最匹配的现有子白板，调用 `place_whiteboard_objects`（`destination: {{"type": "auto"}}`）放入该白板（若无法明确匹配，不擅自新建白板，仅在回复末尾提议 1–2 个候选白板）；
+       4. 调用 `augment _coach link-heptabase {quest.id} --card-id <card_id> --whiteboard-id <whiteboard_id>` 绑定卡片 ID，防止后续重复建卡。
+     - **已有绑定卡片（`Heptabase 卡片 ID` 非空）**：先 `read_object`，再调用 `edit_note_card_content` **原地更新**原卡片，不要重复创建新卡。
 
 ## 当前课题上下文
 
@@ -153,6 +162,7 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 - **类型**: `{quest.kind.value}`
 - **状态**: {STATUS_ZH.get(quest.status, quest.status.value)} (`{quest.status.value}`)
 - **累计学习时长**: {study_mins} 分钟
+- **Heptabase 卡片 ID**: {f"`{quest.heptabase_card_id}`" + (f"（白板 `{quest.heptabase_whiteboard_id}`）" if quest.heptabase_whiteboard_id else "") if quest.heptabase_card_id else "尚未同步"}
 - **核心问题**: {quest.question}
 - **当前结论**: {quest.conclusion or "尚未形成"}
 - **工作目录**: `{qdir}`（含 `quest.md`、`notes.md`、`lab/`）
@@ -199,6 +209,10 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
    ```bash
    augment _coach park {quest.id}
    augment _coach resume {quest.id}
+   ```
+7. **记录已同步的 Heptabase 卡片 ID**（同步 Heptabase 后调用，避免重复建卡）：
+   ```bash
+   augment _coach link-heptabase {quest.id} --card-id "<heptabase_card_uuid>" --whiteboard-id "<whiteboard_uuid>"
    ```
 """
 

@@ -35,6 +35,9 @@ def render_quest_md(db: AugmentDB, quest: Quest) -> str:
         f"- **状态**: {STATUS_ZH.get(quest.status, quest.status.value)} (`{quest.status.value}`)",
         f"- **累计学习时长**: {study_mins} 分钟",
     ]
+    if quest.heptabase_card_id:
+        wb_tail = f"（白板 `{quest.heptabase_whiteboard_id}`）" if quest.heptabase_whiteboard_id else ""
+        lines.append(f"- **Heptabase 笔记卡**: `{quest.heptabase_card_id}`{wb_tail}")
     if ancestors:
         crumb = " → ".join(f"{a.title} (`{a.id}`)" for a in ancestors)
         lines.append(f"- **父题路径**: {crumb}")

@@ -726,6 +726,29 @@ def coach_resume(quest_ref: Annotated[str, typer.Argument(help="课题 ID")]) ->
         typer.echo(json.dumps({"ok": True, "quest": updated.model_dump()}, indent=2, ensure_ascii=False))
 
 
+@coach_app.command("link-heptabase")
+def coach_link_heptabase(
+    quest_ref: Annotated[str, typer.Argument(help="课题 ID")],
+    card_id: Annotated[str, typer.Option("--card-id", help="Heptabase 笔记卡 UUID")],
+    whiteboard_id: Annotated[Optional[str], typer.Option("--whiteboard-id", help="Heptabase 白板 UUID（可选）")] = None,
+) -> None:
+    """绑定课题与已同步的 Heptabase 笔记卡 ID，避免重复创建。"""
+    from augment.coach import sync_coach_instructions
+    from augment.workspace import sync_quest_and_parent_files
+
+    with _open_db() as db:
+        try:
+            quest = db.resolve_quest(quest_ref)
+            updated = db.set_quest_heptabase(quest.id, card_id, whiteboard_id=whiteboard_id, sync_ui=False)
+            sync_quest_and_parent_files(db, updated.id)
+            sync_coach_instructions(db, updated)
+            db.export_ui_state()
+        except (KeyError, ValueError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
+        typer.echo(json.dumps({"ok": True, "quest": updated.model_dump()}, indent=2, ensure_ascii=False))
+
+
 # ======================================================================
 # Internal API (`augment _api ...`)
 # ======================================================================

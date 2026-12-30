@@ -715,12 +715,26 @@ def request_coach_summary_in_herdr(
     if _terminal_is_working(target):
         raise CoachBusyError(addr, "Coach 正在回答中，请等它回复完再请求写总结。")
 
+    if quest.heptabase_card_id:
+        hb_step = (
+            f"如当前环境已启用 `heptabase-mcp`，读取并原地更新已绑定的 Heptabase 笔记卡 `{quest.heptabase_card_id}`"
+            "（`read_object` + `edit_note_card_content`），保持动机、实现机制与核心问答同步，不要重复建卡。"
+        )
+    else:
+        hb_step = (
+            "如当前环境已启用 `heptabase-mcp`，同步保存为 1 张 Heptabase 笔记卡（包含动机、实现机制总结与核心问答）："
+            "先调用 `read_space_instructions` 遵循我的空间分类规则，再用 `create_object(objectType='card')` 建卡、"
+            "用 `place_whiteboard_objects(destination={'type': 'auto'})` 放入最匹配的 `Topics` 子白板（拿不准时在回复里提议 1–2 个候选白板），"
+            f"最后调用 `augment _coach link-heptabase {quest.id} --card-id <id> --whiteboard-id <wb_id>` 绑定。"
+        )
+
     if quest.is_done:
         prompt = (
             f"我刚补充聊完已通关课题「{quest.title}」(`{quest.id}`)，已授权你直接执行本次「提炼总结」："
             "1) 把刚才新讨论的核心收获补充整理进本目录的 notes.md（务必保留我已有的笔记内容，方便我微调）；"
-            "2) 如有新的关键盲点或概念，补充提炼 1–2 张核心复习卡片调用 `augment _coach add-card` 写入 FSRS 复习库。"
-            "完成后简短汇报你补充的要点即可。"
+            "2) 如有新的关键盲点或概念，补充提炼 1–2 张核心复习卡片调用 `augment _coach add-card` 写入 FSRS 复习库；"
+            f"3) {hb_step}"
+            "完成后简短汇报你补充的要点及 Heptabase 同步位置即可。"
         )
     else:
         prompt = (
@@ -728,8 +742,9 @@ def request_coach_summary_in_herdr(
             "1) 基于我们刚才讨论的核心动机（Motivation）与实现机制（Mechanism），起草一份精炼总结写入本目录的 notes.md"
             "（务必保留我已手写的内容，方便我在中栏直接微调）；"
             "2) 提炼 1–2 张核心复习卡片（思想卡/结构卡，每张严格 1 个问号、答案 ≤ 120 字），直接调用 `augment _coach add-card` 写入 FSRS 复习库；"
-            "3) 直接调用 `augment _coach pass`（传 `--motivation` 与 `--mechanism`，可选 `--assumptions`/`--boundaries`）将本课题标记为已完成。"
-            "全部完成后简短汇报写入的总结要点与卡片清单，我在中栏微调笔记即可。"
+            "3) 直接调用 `augment _coach pass`（传 `--motivation` 与 `--mechanism`，可选 `--assumptions`/`--boundaries`）将本课题标记为已完成；"
+            f"4) {hb_step}"
+            "全部完成后简短汇报总结要点、卡片清单与 Heptabase 同步结果即可。"
         )
     sent = runner(["hc", "send", addr, prompt])
     if sent.returncode != 0:

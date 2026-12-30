@@ -283,6 +283,42 @@ def test_complete_quest_from_notes_and_extract_conclusion(tmp_path: Path) -> Non
         assert next_id == "reflexion-credit"
 
 
+def test_heptabase_card_binding_and_coach_sync_instructions(tmp_path: Path) -> None:
+    with AugmentDB(home=tmp_path) as db:
+        ensure_seeded(db)
+        q = db.get_quest("react-vs-cot")
+        assert q is not None
+        assert q.heptabase_card_id is None
+
+        # Before linking: instructions describe create_object + place_whiteboard_objects + link-heptabase
+        instr_before = render_coach_instructions(db, q)
+        assert "heptabase-mcp" in instr_before
+        assert "read_space_instructions" in instr_before
+        assert "create_object" in instr_before
+        assert "place_whiteboard_objects" in instr_before
+        assert "link-heptabase react-vs-cot" in instr_before
+        assert "尚未同步" in instr_before
+
+        # Link Heptabase card + whiteboard
+        card_uuid = "11111111-2222-4333-8444-555555555555"
+        wb_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        linked = db.set_quest_heptabase(q.id, card_uuid, whiteboard_id=wb_uuid)
+        assert linked.heptabase_card_id == card_uuid
+        assert linked.heptabase_whiteboard_id == wb_uuid
+
+        # Persists in ui_state.json, quest.md, and Coach instructions
+        ui = db.build_ui_state()
+        node = next(n for n in ui.quests if n.id == q.id)
+        assert node.heptabase_card_id == card_uuid
+        assert node.heptabase_whiteboard_id == wb_uuid
+
+        qdir = ensure_quest_workspace(db, q.id)
+        assert card_uuid in (qdir / "quest.md").read_text(encoding="utf-8")
+        instr_after = render_coach_instructions(db, linked)
+        assert card_uuid in instr_after
+        assert "edit_note_card_content" in instr_after
+
+
 def test_migration_todo_with_children_to_split_and_study_rejects_groups(tmp_path: Path) -> None:
     # Seed DB, then manually regress root & agent-loop back to `todo` to simulate v0.3.0 DB
     with AugmentDB(home=tmp_path) as db:
