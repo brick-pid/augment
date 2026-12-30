@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -103,6 +104,91 @@ class StudyLaunchResult:
     coach_terminal: str | None = None
     lab_pane: str | None = None
     killed_coaches: list[str] = field(default_factory=list)
+    resumed_session_id: str | None = None
+
+
+@dataclass
+class AgyConversation:
+    id: str
+    status: str
+    title: str
+
+
+_AGY_CONV_LINE_RE = re.compile(
+    r"^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+.*?\s+(active|idle)\s+(.*)$",
+    re.IGNORECASE,
+)
+
+
+def parse_agy_conversations(stdout: str) -> list[AgyConversation]:
+    """Parse `agy conversations list --sort age --limit 0` into ordered conversations (oldest -> newest)."""
+    items: list[AgyConversation] = []
+    for line in stdout.splitlines():
+        m = _AGY_CONV_LINE_RE.match(line.strip())
+        if m:
+            items.append(AgyConversation(id=m.group(1), status=m.group(2).lower(), title=m.group(3).strip()))
+    return items
+
+
+def _agy_binary(*, platform: str | None = None) -> str:
+    plat = (platform or sys.platform).lower()
+    if not plat.startswith("win"):
+        local_agy = Path.home() / ".local" / "bin" / "agy"
+        if local_agy.exists():
+            return str(local_agy)
+    return shutil.which("agy") or "agy"
+
+
+def list_agy_conversations(
+    runner: RunnerFn = default_runner,
+    *,
+    platform: str | None = None,
+) -> list[AgyConversation]:
+    """Query `agy conversations list --sort age --limit 0` safely (returns [] if unavailable)."""
+    out = runner([_agy_binary(platform=platform), "conversations", "list", "--sort", "age", "--limit", "0"])
+    if out.returncode != 0 or not out.stdout:
+        return []
+    return parse_agy_conversations(out.stdout)
+
+
+def capture_pending_coach_session(
+    db: AugmentDB,
+    *,
+    quest_id: str | None = None,
+    runner: RunnerFn = default_runner,
+    platform: str | None = None,
+) -> str | None:
+    """Detect and bind a newly created `agy` conversation UUID to its quest before switching/exiting."""
+    pending_quest = db.get_meta("herdr_coach_pending_quest")
+    pending_agent = db.get_meta("herdr_coach_pending_agent")
+    target_quest = quest_id or pending_quest
+    if not target_quest or (pending_quest and target_quest != pending_quest):
+        return None
+    if pending_agent != "agy":
+        return None
+    if db.get_quest(target_quest) is None:
+        db.set_meta("herdr_coach_pending_quest", None)
+        db.set_meta("herdr_coach_pending_agent", None)
+        db.set_meta("herdr_coach_pre_ids", None)
+        return None
+
+    try:
+        pre_ids = set(json.loads(db.get_meta("herdr_coach_pre_ids") or "[]"))
+    except json.JSONDecodeError:
+        pre_ids = set()
+
+    convs = list_agy_conversations(runner, platform=platform)
+    new_convs = [c for c in convs if c.id not in pre_ids]
+    if not new_convs:
+        return None
+
+    active_new = [c for c in new_convs if c.status == "active"]
+    picked = active_new[-1] if active_new else new_convs[-1]
+    db.set_quest_session(target_quest, "agy", picked.id, sync_ui=False)
+    db.set_meta("herdr_coach_pending_quest", None)
+    db.set_meta("herdr_coach_pending_agent", None)
+    db.set_meta("herdr_coach_pre_ids", None)
+    return picked.id
 
 
 def _run_json(argv: list[str], runner: RunnerFn = default_runner) -> dict[str, Any]:
@@ -590,7 +676,8 @@ def save_active_notes_in_herdr(
     runner: RunnerFn = default_runner,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> list[str]:
-    """Auto-save any open Vim/Neovim notes.md buffer in Herdr before completing or switching."""
+    """Auto-save any open Vim/Neovim notes.md buffer and capture pending Coach session before completing."""
+    capture_pending_coach_session(db, runner=runner)
     notes_terms = _list_hc_terminals_by_role("notes", runner, include_all=False)
     addrs = [str(t.get("address") or "") for t in notes_terms if t.get("state") == "live"]
     saved_notes_term = db.get_meta("herdr_notes_terminal")
@@ -664,13 +751,15 @@ def open_study_in_herdr(
     agent: str | None = None,
     open_lab: bool = False,
     force: bool = False,
+    new_session: bool = False,
     runner: RunnerFn = default_runner,
     platform: str | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> StudyLaunchResult:
     """Single-Dojo switch: one Augment space, one preserved '练功房' tab, at most one live Coach globally.
 
-    Protects unsaved notes.md edits before replacing panes and never closes the dojo tab.
+    Protects unsaved notes.md edits before replacing panes, never closes the dojo tab,
+    and binds/resumes each quest's Coach CLI session automatically.
     """
     ensure_herdr_mods_up_to_date()
     qdir = ensure_quest_workspace(db, quest.id)
@@ -685,7 +774,10 @@ def open_study_in_herdr(
             if labels.get("augment.role") == "coach" and _terminal_is_working(t):
                 raise CoachBusyError(str(t.get("address") or ""))
 
-    # 2. Protect notes.md BEFORE touching any pane or closing anything.
+    # 2. Capture any unbound Coach session for the previous quest BEFORE closing its terminal!
+    capture_pending_coach_session(db, runner=runner, platform=platform)
+
+    # 3. Protect notes.md BEFORE touching any pane or closing anything.
     live_notes_terms = [
         str(t.get("address") or "")
         for t in existing_terms
@@ -695,6 +787,33 @@ def open_study_in_herdr(
     if saved_notes_term and saved_notes_term not in live_notes_terms:
         live_notes_terms.append(saved_notes_term)
     _save_notes_before_switch(live_notes_terms, force=force, runner=runner, sleep_fn=sleep_fn)
+
+    # 4. Resolve bound Coach session (resume previous conversation unless --new-session).
+    if new_session:
+        db.clear_quest_session(quest.id, coach_name, sync_ui=False)
+
+    resume_session_id: str | None = None
+    new_session_id: str | None = None
+    agy_pre_ids: list[str] | None = None
+    bound_id = db.get_quest_session(quest.id, coach_name)
+
+    if coach_name == "agy":
+        convs = list_agy_conversations(runner, platform=platform)
+        existing_ids = {c.id for c in convs}
+        if bound_id and bound_id in existing_ids:
+            resume_session_id = bound_id
+        else:
+            if bound_id:
+                db.clear_quest_session(quest.id, coach_name, sync_ui=False)
+            agy_pre_ids = [c.id for c in convs]
+    elif coach_name in {"claude", "pi"}:
+        if bound_id:
+            resume_session_id = bound_id
+        else:
+            new_session_id = str(uuid.uuid4())
+    elif coach_name in {"gemini", "codex"}:
+        if bound_id:
+            resume_session_id = bound_id
 
     status = ensure_herdr_running(runner=runner, platform=platform)
     if status.get("layout") != AUGMENT_LAYOUT_NAME:
@@ -706,7 +825,14 @@ def open_study_in_herdr(
     space = _find_augment_space(ls_data, saved_space_id)
 
     notes_argv = build_notes_argv(quest, db.home, platform=platform)
-    coach_argv = build_coach_argv(db, quest, agent=coach_name, platform=platform)
+    coach_argv = build_coach_argv(
+        db,
+        quest,
+        agent=coach_name,
+        platform=platform,
+        resume_session_id=resume_session_id,
+        new_session_id=new_session_id,
+    )
     old_panes: list[str] = []
     old_terminals: list[str] = []
 
@@ -873,6 +999,23 @@ def open_study_in_herdr(
     if coach_pane:
         runner(["herdr-app", "do", "pane.focus", "--pane", coach_pane])
 
+    # Persist session binding or pending capture snapshot for the newly launched Coach.
+    if coach_name == "agy":
+        if agy_pre_ids is not None:
+            db.set_meta("herdr_coach_pending_quest", quest.id)
+            db.set_meta("herdr_coach_pending_agent", "agy")
+            db.set_meta("herdr_coach_pre_ids", json.dumps(agy_pre_ids))
+        else:
+            db.set_meta("herdr_coach_pending_quest", None)
+            db.set_meta("herdr_coach_pending_agent", None)
+            db.set_meta("herdr_coach_pre_ids", None)
+    elif new_session_id:
+        db.set_quest_session(quest.id, coach_name, new_session_id, sync_ui=False)
+    elif coach_name == "gemini" and not resume_session_id:
+        db.set_quest_session(quest.id, coach_name, "latest", sync_ui=False)
+    elif coach_name == "codex" and not resume_session_id:
+        db.set_quest_session(quest.id, coach_name, "last", sync_ui=False)
+
     db.set_meta("herdr_dojo_tab_id", tab_id)
     db.set_meta("herdr_notes_terminal", notes_terminal or None)
     db.set_meta("herdr_coach_terminal", coach_terminal or None)
@@ -887,4 +1030,5 @@ def open_study_in_herdr(
         coach_terminal=coach_terminal or None,
         lab_pane=lab_pane,
         killed_coaches=killed_coaches,
+        resumed_session_id=resume_session_id,
     )

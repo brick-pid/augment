@@ -290,14 +290,39 @@ def _windows_env_prefix(home: Path) -> str:
     return ""
 
 
-def _resolve_agent_spec(chosen: str, *, platform: str) -> tuple[str, tuple[str, ...]]:
-    """Return (executable, pre_prompt_flags) from AGENT_COMMAND_SPECS for macOS or Windows."""
+def _agent_arg_tokens(
+    chosen: str,
+    opening: str,
+    *,
+    resume_session_id: str | None = None,
+    new_session_id: str | None = None,
+) -> tuple[str, list[str]]:
+    """Build (binary_name, args_list) from AGENT_COMMAND_SPECS for new or resumed sessions."""
     binary, flags = AGENT_COMMAND_SPECS.get(chosen, (chosen, ()))
+    if resume_session_id:
+        if chosen in {"agy", "claude", "gemini"}:
+            return binary, ["--resume", resume_session_id]
+        if chosen == "pi":
+            return binary, ["--session", resume_session_id]
+        if chosen == "codex":
+            if resume_session_id == "last":
+                return binary, ["resume", "--last"]
+            return binary, ["resume", resume_session_id]
+        return binary, ["--resume", resume_session_id]
+
+    args = list(flags)
+    if new_session_id and chosen in {"claude", "pi"}:
+        args.extend(["--session-id", new_session_id])
+    args.append(opening)
+    return binary, args
+
+
+def _resolve_agent_binary(binary: str, chosen: str, *, platform: str) -> str:
     if not platform.startswith("win") and chosen == "agy":
         local_agy = Path.home() / ".local" / "bin" / "agy"
         if local_agy.exists():
-            return str(local_agy), flags
-    return binary, flags
+            return str(local_agy)
+    return binary
 
 
 def build_coach_argv(
@@ -306,26 +331,47 @@ def build_coach_argv(
     *,
     agent: str | None = None,
     platform: str | None = None,
+    resume_session_id: str | None = None,
+    new_session_id: str | None = None,
 ) -> list[str]:
-    """Build macOS or Windows command argv to run the interactive Coach agent inside hc."""
+    """Build macOS or Windows command argv to start or resume the interactive Coach agent inside hc."""
     plat = (platform or sys.platform).lower()
     chosen = normalize_agent_name(agent or db.get_coach_agent())
     opening = build_opening_prompt(db, quest)
-    binary, flags = _resolve_agent_spec(chosen, platform=plat)
+    raw_bin, args = _agent_arg_tokens(
+        chosen,
+        opening,
+        resume_session_id=resume_session_id,
+        new_session_id=new_session_id,
+    )
+    binary = _resolve_agent_binary(raw_bin, chosen, platform=plat)
+    post_bind = chosen == "agy" and not resume_session_id
 
     if plat.startswith("win"):
         ps = _windows_shell()
         prefix = _windows_env_prefix(db.home)
         bin_token = binary if binary in AGENT_COMMAND_SPECS else _ps_quote(binary)
-        parts = ["&", bin_token, *flags, _ps_quote(opening)]
-        return [ps, "-NoExit", "-Command", f"{prefix}{' '.join(parts)}"]
+        quoted_args = [a if a.startswith("-") or a == "resume" else _ps_quote(a) for a in args]
+        invoke = f"& {bin_token} {' '.join(quoted_args)}"
+        bind_tail = (
+            f"; augment _api bind-session {_ps_quote(quest.id)} --agent agy 2>$null | Out-Null"
+            if post_bind
+            else ""
+        )
+        return [ps, "-NoExit", "-Command", f"{prefix}{invoke}{bind_tail}"]
 
     shell = _posix_shell()
     prefix = _unix_env_prefix(db.home)
-    cmd_tokens = [binary if binary == chosen else shlex.quote(binary), *flags, shlex.quote(opening)]
-    run_part = " ".join(cmd_tokens)
+    bin_token = binary if binary == chosen else shlex.quote(binary)
+    quoted_args = [a if a.startswith("-") or a == "resume" else shlex.quote(a) for a in args]
+    run_part = f"{bin_token} {' '.join(quoted_args)}"
+    bind_tail = (
+        f"; augment _api bind-session {shlex.quote(quest.id)} --agent agy >/dev/null 2>&1 || true"
+        if post_bind
+        else ""
+    )
     exec_tail = f"exec {shlex.quote(shell)} -l" if Path(shell).name in {"zsh", "bash"} else "exec /bin/sh"
-    return [shell, "-lc", f"{prefix}{run_part}; {exec_tail}"]
+    return [shell, "-lc", f"{prefix}{run_part}{bind_tail}; {exec_tail}"]
 
 
 def build_notes_argv(

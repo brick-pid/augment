@@ -71,6 +71,18 @@ def test_coach_command_table_macos_and_windows(tmp_path: Path, agent: str, expec
         if expected_flag:
             assert f" {expected_flag} " in mac_coach[2]
 
+        # Resumed Coach command on both platforms
+        sid = "ea6e902c-8f9c-4c63-8897-b41879a00c6d"
+        win_resume = build_coach_argv(db, q, agent=agent, platform="win32", resume_session_id=sid)
+        mac_resume = build_coach_argv(db, q, agent=agent, platform="darwin", resume_session_id=sid)
+        assert sid in win_resume[3] and sid in mac_resume[2]
+        if agent == "pi":
+            assert "--session" in win_resume[3] and "--session" in mac_resume[2]
+        elif agent == "codex":
+            assert "resume " in win_resume[3] and "resume " in mac_resume[2]
+        else:
+            assert "--resume" in win_resume[3] and "--resume" in mac_resume[2]
+
 
 def test_notes_command_editor_tracking_macos_and_windows(tmp_path: Path) -> None:
     with AugmentDB(home=tmp_path) as db:

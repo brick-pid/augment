@@ -137,6 +137,14 @@ CREATE TABLE IF NOT EXISTS review_logs (
 
 CREATE INDEX IF NOT EXISTS idx_review_logs_card ON review_logs(card_id, reviewed_at);
 CREATE INDEX IF NOT EXISTS idx_review_logs_date ON review_logs(reviewed_at);
+
+CREATE TABLE IF NOT EXISTS quest_sessions (
+    quest_id TEXT NOT NULL REFERENCES quests(id) ON DELETE CASCADE,
+    agent TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (quest_id, agent)
+);
 """
 
 
@@ -324,6 +332,67 @@ class AugmentDB:
         self.set_meta("coach_agent", agent)
         if sync_ui:
             self.export_ui_state()
+
+    # ------------------------------------------------------------------
+    # Quest <-> Coach CLI session bindings
+    # ------------------------------------------------------------------
+    def get_quest_session(self, quest_id: str, agent: str | None = None) -> str | None:
+        chosen = agent or self.get_coach_agent()
+        row = self.conn.execute(
+            "SELECT session_id FROM quest_sessions WHERE quest_id = ? AND agent = ?",
+            (quest_id, chosen),
+        ).fetchone()
+        return str(row["session_id"]) if row else None
+
+    def set_quest_session(
+        self,
+        quest_id: str,
+        agent: str,
+        session_id: str,
+        *,
+        sync_ui: bool = True,
+    ) -> None:
+        if self.get_quest(quest_id) is None:
+            raise KeyError(f"课题不存在: {quest_id}")
+        clean_sid = session_id.strip()
+        if not clean_sid:
+            raise ValueError("session_id 不能为空。")
+        self.conn.execute(
+            """
+            INSERT INTO quest_sessions (quest_id, agent, session_id, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(quest_id, agent) DO UPDATE SET
+                session_id = excluded.session_id,
+                updated_at = excluded.updated_at
+            """,
+            (quest_id, agent, clean_sid, iso_utc()),
+        )
+        self.conn.commit()
+        if sync_ui:
+            self.export_ui_state()
+
+    def clear_quest_session(
+        self,
+        quest_id: str,
+        agent: str,
+        *,
+        sync_ui: bool = True,
+    ) -> None:
+        self.conn.execute(
+            "DELETE FROM quest_sessions WHERE quest_id = ? AND agent = ?",
+            (quest_id, agent),
+        )
+        self.conn.commit()
+        if sync_ui:
+            self.export_ui_state()
+
+    def list_quest_sessions(self, *, agent: str | None = None) -> dict[str, str]:
+        chosen = agent or self.get_coach_agent()
+        rows = self.conn.execute(
+            "SELECT quest_id, session_id FROM quest_sessions WHERE agent = ?",
+            (chosen,),
+        ).fetchall()
+        return {str(r["quest_id"]): str(r["session_id"]) for r in rows}
 
     # ------------------------------------------------------------------
     # ID generation
@@ -871,6 +940,9 @@ class AugmentDB:
 
         due_cards.sort(key=lambda c: (parse_iso_utc(c.due_at), c.created_at))
 
+        coach_agent = self.get_coach_agent()
+        sessions_by_quest = self.list_quest_sessions(agent=coach_agent)
+
         nodes: list[UiQuestNode] = []
         status_counts: dict[QuestStatus, int] = defaultdict(int)
         rework_quests = 0
@@ -881,6 +953,7 @@ class AugmentDB:
             if rework_ids:
                 rework_quests += 1
             qdir = quest_dir(q.id, self.home)
+            bound_sid = sessions_by_quest.get(q.id)
             nodes.append(
                 UiQuestNode(
                     id=q.id,
@@ -900,6 +973,8 @@ class AugmentDB:
                     needs_rework=bool(rework_ids),
                     rework_card_ids=rework_ids,
                     study_minutes=_live_study_seconds(q, ts) // 60,
+                    has_coach_session=bool(bound_sid),
+                    coach_session_id=bound_sid,
                     quest_dir=str(qdir),
                     quest_path=str(qdir / "quest.md"),
                     notes_path=str(qdir / "notes.md"),

@@ -233,6 +233,7 @@ def cmd_study(
     lab: Annotated[bool, typer.Option("--lab", help="同时在中栏下方打开 lab 终端")] = False,
     agent: Annotated[Optional[str], typer.Option("--agent", help="指定 Coach Agent")] = None,
     force: Annotated[bool, typer.Option("--force", "-f", help="Coach 正在回答时强制切换")] = False,
+    new_session: Annotated[bool, typer.Option("--new-session", help="忽略已绑定的历史会话，新开 Coach 对话")] = False,
     as_json: Annotated[bool, typer.Option("--json", help="输出 JSON")] = False,
 ) -> None:
     """进入练功房学习；不带 id 继续上次。"""
@@ -253,11 +254,15 @@ def cmd_study(
         launch_info = None
         if not no_herdr:
             try:
-                launch_info = open_study_in_herdr(db, quest, agent=agent, open_lab=lab, force=force)
+                launch_info = open_study_in_herdr(
+                    db, quest, agent=agent, open_lab=lab, force=force, new_session=new_session
+                )
             except CoachBusyError as exc:
                 if not as_json and sys.stdin.isatty():
                     if typer.confirm("Coach 正在回答，确认中断并切换课题？", default=False):
-                        launch_info = open_study_in_herdr(db, quest, agent=agent, open_lab=lab, force=True)
+                        launch_info = open_study_in_herdr(
+                            db, quest, agent=agent, open_lab=lab, force=True, new_session=new_session
+                        )
                     else:
                         typer.echo("已取消切换。")
                         raise typer.Exit(0) from exc
@@ -281,7 +286,9 @@ def cmd_study(
             except NotesUnsavedError as exc:
                 if not as_json and sys.stdin.isatty():
                     if typer.confirm(f"检测到 {exc.editor} 正在编辑 notes.md，请确认已保存后再继续切换？", default=False):
-                        launch_info = open_study_in_herdr(db, quest, agent=agent, open_lab=lab, force=True)
+                        launch_info = open_study_in_herdr(
+                            db, quest, agent=agent, open_lab=lab, force=True, new_session=new_session
+                        )
                     else:
                         typer.echo("已取消切换。")
                         raise typer.Exit(0) from exc
@@ -341,6 +348,7 @@ def cmd_study(
                     "notes_terminal": launch_info.notes_terminal,
                     "coach_terminal": launch_info.coach_terminal,
                     "killed_coaches": launch_info.killed_coaches,
+                    "resumed_session_id": launch_info.resumed_session_id,
                 }
                 if launch_info
                 else None
@@ -744,6 +752,36 @@ def api_suggest_parent(
             typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
             raise typer.Exit(1) from exc
         typer.echo(result.model_dump_json())
+
+
+@api_app.command("bind-session")
+def api_bind_session(
+    quest_ref: Annotated[Optional[str], typer.Argument(help="课题 ID；留空取当前待绑定课题")] = None,
+    agent: Annotated[Optional[str], typer.Option("--agent", help="Coach Agent 名称")] = None,
+    session_id: Annotated[Optional[str], typer.Option("--session-id", help="显式指定会话 ID")] = None,
+) -> None:
+    """捕获或绑定课题与 Coach CLI 会话 ID。"""
+    from augment.coach import normalize_agent_name
+    from augment.herdr import capture_pending_coach_session
+
+    with _open_db() as db:
+        try:
+            chosen_agent = normalize_agent_name(agent or db.get_coach_agent())
+            if session_id:
+                if not quest_ref:
+                    raise ValueError("指定 --session-id 时必须提供课题 ID。")
+                quest = db.resolve_quest(quest_ref)
+                db.set_quest_session(quest.id, chosen_agent, session_id, sync_ui=True)
+                typer.echo(json.dumps({"ok": True, "quest_id": quest.id, "agent": chosen_agent, "session_id": session_id}, ensure_ascii=False))
+                return
+            qid = db.resolve_quest(quest_ref).id if quest_ref else None
+            captured = capture_pending_coach_session(db, quest_id=qid)
+            if captured:
+                db.export_ui_state()
+            typer.echo(json.dumps({"ok": True, "quest_id": qid, "agent": chosen_agent, "session_id": captured}, ensure_ascii=False))
+        except (KeyError, ValueError) as exc:
+            typer.echo(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            raise typer.Exit(1) from exc
 
 
 @api_app.command("request-summary")

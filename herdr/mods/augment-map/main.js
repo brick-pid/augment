@@ -180,12 +180,12 @@ export default class AugmentMap extends View {
     cx.notify();
   }
 
-  requestStudy(quest, force, cx) {
+  requestStudy(quest, force, cx, newSession = false) {
     if (!quest || isGroupNode(quest) || this.isBusy()) return;
     let coachBusy = false;
     try { coachBusy = isCoachWorking(terminals()); } catch {}
     if (!force && coachBusy) {
-      this.pendingAction = { type: "study", quest, reason: "coach_busy" };
+      this.pendingAction = { type: "study", quest, reason: "coach_busy", newSession };
       cx.notify();
       return;
     }
@@ -196,19 +196,21 @@ export default class AugmentMap extends View {
 
     const args = ["study", quest.id, "--json"];
     if (force) args.push("--force");
+    if (newSession) args.push("--new-session");
     cx.spawn(async (cx) => {
       try {
         const res = await exec("augment", args);
         if (res.code !== 0) {
           const parsed = tryParseJson(res.stdout);
-          if (parsed?.busy && !force) this.pendingAction = { type: "study", quest, reason: "coach_busy" };
-          else if (parsed?.unsaved_editor && !force) this.pendingAction = { type: "study", quest, reason: "unsaved_editor", editor: parsed.unsaved_editor };
+          if (parsed?.busy && !force) this.pendingAction = { type: "study", quest, reason: "coach_busy", newSession };
+          else if (parsed?.unsaved_editor && !force) this.pendingAction = { type: "study", quest, reason: "unsaved_editor", editor: parsed.unsaved_editor, newSession };
           else notify({ title: "切换课题失败", body: parsed?.error || (res.stderr || res.stdout || "切换课题失败").trim(), level: "error" });
         }
       } catch (err) {
         notify({ title: "切换课题失败", body: String(err?.message ?? err), level: "error" });
       } finally {
         this.switchingId = null;
+        this.lastSnapshotRaw = null;
         await this.readSnapshot(cx);
         cx.notify();
       }
@@ -301,7 +303,7 @@ export default class AugmentMap extends View {
       if (key === "enter") {
         cx.stop_propagation();
         if (this.pendingAction.type === "complete") this.requestComplete(this.pendingAction.quest, true, cx);
-        else this.requestStudy(this.pendingAction.quest, true, cx);
+        else this.requestStudy(this.pendingAction.quest, true, cx, Boolean(this.pendingAction.newSession));
         return;
       }
     }
@@ -343,28 +345,14 @@ export default class AugmentMap extends View {
 
   renderHeader(t, stats) {
     return h_flex().flex_none().px(12).pt(10).pb(6).gap(6).items_center()
-      .child(
-        v_flex().flex_1().min_w(0)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Augment 练功房"))
-          .child(div().text_size(10.5).text_color(t.dim).child(`Coach ${this.state?.coach_agent ?? "agy"} · ${stats.total_quests} 课题`))
-      )
-      .child(
-        h_flex().id("am-add-btn").flex_none().h(24).px(8).items_center().rounded(6)
-          .border_1().border_color(t.border).bg(t.surface).text_size(11.5).font_medium().text_color(t.foreground)
-          .cursor_pointer().hover((s) => s.bg(t.raised).border_color(t.accent))
-          .on_click(() => run("mod.open", { name: "augment-add" })).child("+ 课题")
-      )
-      .child(
-        h_flex().id("am-refresh-btn").flex_none().w(24).h(24).items_center().justify_center().rounded(6)
-          .text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click((_e, cx) => this.manualRefresh(cx)).child(this.loading ? "…" : "↻")
-      );
+      .child(v_flex().flex_1().min_w(0).child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Augment 练功房")).child(div().text_size(10.5).text_color(t.dim).child(`Coach ${this.state?.coach_agent ?? "agy"} · ${stats.total_quests} 课题`)))
+      .child(h_flex().id("am-add-btn").flex_none().h(24).px(8).items_center().rounded(6).border_1().border_color(t.border).bg(t.surface).text_size(11.5).font_medium().text_color(t.foreground).cursor_pointer().hover((s) => s.bg(t.raised).border_color(t.accent)).on_click(() => run("mod.open", { name: "augment-add" })).child("+ 课题"))
+      .child(h_flex().id("am-refresh-btn").flex_none().w(24).h(24).items_center().justify_center().rounded(6).text_size(12).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.manualRefresh(cx)).child(this.loading ? "…" : "↻"));
   }
 
   renderTodayCard(t, stats, activeQuest, recQuest) {
     const showActive = Boolean(activeQuest && !isGroupNode(activeQuest) && activeQuest.status === "active");
     const targetQuest = showActive ? activeQuest : recQuest;
-    const isCompleting = showActive && this.completingId === activeQuest.id;
     return div().flex_none().px(10).pb(8).child(
       v_flex().w_full().p(9).gap(7).rounded(8).border_1().border_color(stats.due_cards > 0 ? t.accent : t.border).bg(t.surface)
         .child(
@@ -381,18 +369,19 @@ export default class AugmentMap extends View {
         .when(Boolean(targetQuest) && !isGroupNode(targetQuest), (el) =>
           el.child(
             h_flex().id("am-today-quest").pt(5).border_t_1().border_color(t.border).items_center().gap(8)
+              .when(showActive, (r) => r.cursor_pointer().on_click((_e, cx) => {
+                const idx = this.currentRows().findIndex((q) => q.id === targetQuest.id);
+                if (idx >= 0) this.selectByIndex(this.currentRows(), idx, cx);
+                else { this.selectedId = targetQuest.id; cx.notify(); }
+              }))
               .child(
-                v_flex().flex_1().min_w(0).cursor_pointer()
-                  .on_click((_e, cx) => { this.selectedId = targetQuest.id; cx.notify(); })
+                v_flex().flex_1().min_w(0)
                   .child(div().text_size(10).text_color(showActive ? t.accent : targetQuest.status === "ready" ? t.blocked : t.dim).child(showActive ? "● 当前学习中" : targetQuest.status === "ready" ? "★ 建议先合并" : "下一题建议"))
                   .child(div().truncate().text_size(11.5).font_medium().text_color(t.foreground).child(targetQuest.title))
               )
               .child(
                 showActive
-                  ? div().id("am-today-done").flex_none().px(8).py(3).rounded(5).bg(t.solid).text_size(11).font_medium().text_color(t.solid_foreground)
-                      .when(isCompleting, (b) => b.opacity(0.6))
-                      .when(!isCompleting, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.requestComplete(activeQuest, false, cx)))
-                      .child(isCompleting ? "完成中" : "完成")
+                  ? div().flex_none().text_size(10.5).text_color(t.dim).child("定位 ↘")
                   : div().id("am-today-go").flex_none().px(8).py(3).rounded(5).bg(t.raised).border_1().border_color(t.border).text_size(11).font_medium().text_color(t.foreground)
                       .cursor_pointer().hover((s) => s.bg(t.hover).border_color(t.accent))
                       .on_click((_e, cx) => this.requestStudy(targetQuest, false, cx))
@@ -418,7 +407,7 @@ export default class AugmentMap extends View {
             .child(div().id("am-confirm-cancel").px(8).py(3).rounded(5).bg(t.raised).text_size(11).text_color(t.foreground).cursor_pointer().on_click((_e, cx) => { this.pendingAction = null; cx.notify(); }).child("取消"))
             .child(
               div().id("am-confirm-ok").px(8).py(3).rounded(5).bg(t.solid).text_size(11).font_medium().text_color(t.solid_foreground).cursor_pointer()
-                .on_click((_e, cx) => isComplete ? this.requestComplete(this.pendingAction.quest, true, cx) : this.requestStudy(this.pendingAction.quest, true, cx))
+                .on_click((_e, cx) => isComplete ? this.requestComplete(this.pendingAction.quest, true, cx) : this.requestStudy(this.pendingAction.quest, true, cx, Boolean(this.pendingAction.newSession)))
                 .child(isUnsaved ? (isComplete ? "已保存，完成本节" : "已保存，继续切换") : "确认切换")
             )
         )
@@ -467,9 +456,12 @@ export default class AugmentMap extends View {
   renderDetailBar(t, selectedQuest, activeId) {
     const meta = statusMeta(selectedQuest.status);
     const isGroup = isGroupNode(selectedQuest);
-    const isCurrentActive = !isGroup && selectedQuest.id === activeId && selectedQuest.status === "active" && (selectedQuest.children_total ?? 0) === 0;
+    const isLeaf = !isGroup && (selectedQuest.children_total ?? 0) === 0;
+    const isCurrentOpen = isLeaf && selectedQuest.id === activeId && (selectedQuest.status === "active" || selectedQuest.status === "done");
+    const isDoneOpen = isCurrentOpen && selectedQuest.status === "done";
+    const hasSession = Boolean(selectedQuest.has_coach_session);
     const busy = this.isBusy();
-    const startLabel = selectedQuest.status === "ready" ? "开始合并" : selectedQuest.status === "done" ? "重新复习" : "开始学习";
+    const startLabel = selectedQuest.status === "ready" ? "开始合并" : hasSession ? "继续原对话" : "开始学习";
 
     return v_flex().flex_none().px(10).py(8).gap(6).bg(t.surface)
       .child(
@@ -479,10 +471,10 @@ export default class AugmentMap extends View {
           .when(!isGroup, (el) => el.child(div().text_size(10.5).text_color((selectedQuest.study_minutes ?? 0) >= 30 ? t.working : t.dim).child(`已学 ${selectedQuest.study_minutes ?? 0} 分钟`)))
       )
       .child(div().text_size(11.5).text_color(t.foreground).child(selectedQuest.question))
-      .when(isCurrentActive, (el) =>
+      .when(isCurrentOpen, (el) =>
         el.child(
           v_flex().gap(6).pt(2)
-            .child(div().text_size(10.5).text_color(t.dim).child("聊懂后点「让 Coach 写总结」，微调笔记后点「完成本节」"))
+            .child(div().text_size(10.5).text_color(t.dim).child(isDoneOpen ? "已通关，可继续聊并更新笔记总结" : "聊懂后点「让 Coach 写总结」，微调笔记后点「完成本节」"))
             .child(
               h_flex().gap(6)
                 .child(
@@ -497,19 +489,28 @@ export default class AugmentMap extends View {
                     .bg(t.solid).text_size(11.5).font_medium().text_color(t.solid_foreground)
                     .when(busy, (b) => b.opacity(0.6))
                     .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.requestComplete(selectedQuest, false, cx)))
-                    .child(this.completingId === selectedQuest.id ? "完成中…" : "完成本节")
+                    .child(this.completingId === selectedQuest.id ? "保存中…" : isDoneOpen ? "同步笔记" : "完成本节")
                 )
             )
         )
       )
-      .when(!isGroup && !isCurrentActive, (el) =>
+      .when(!isGroup && !isCurrentOpen, (el) =>
         el.child(
-          h_flex().items_center().justify_between().pt(2)
-            .child(div().text_size(10.5).text_color(selectedQuest.needs_rework ? t.blocked : t.dim).child(selectedQuest.needs_rework ? "有卡片连续重来，建议回炉" : "回车或双击开始"))
+          h_flex().items_center().justify_between().gap(6).pt(2)
+            .child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(selectedQuest.needs_rework ? t.blocked : t.dim).child(selectedQuest.needs_rework ? "有卡片连续重来，建议回炉" : hasSession ? "双击恢复上次对话" : "回车或双击开始"))
+            .when(hasSession, (r) =>
+              r.child(
+                div().id("am-new-session").flex_none().px(7).py(4).rounded(6).bg(t.raised).border_1().border_color(t.border)
+                  .text_size(11).text_color(t.muted)
+                  .when(busy, (b) => b.opacity(0.6))
+                  .when(!busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.requestStudy(selectedQuest, false, cx, true)))
+                  .child("新开")
+              )
+            )
             .child(
-              div().id("am-start-study").px(10).py(4).rounded(6).bg(t.solid).text_size(11.5).font_medium().text_color(t.solid_foreground)
+              div().id("am-start-study").flex_none().px(10).py(4).rounded(6).bg(t.solid).text_size(11.5).font_medium().text_color(t.solid_foreground)
                 .when(busy, (b) => b.opacity(0.6))
-                .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.requestStudy(selectedQuest, false, cx)))
+                .when(!busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.requestStudy(selectedQuest, false, cx, false)))
                 .child(this.switchingId === selectedQuest.id ? "切换中…" : startLabel)
             )
         )
@@ -576,20 +577,8 @@ export default class AugmentMap extends View {
       .child(div().flex_none().h(1).w_full().bg(t.border))
       .child(
         v_flex().flex_none().px(10).py(6).gap(4).bg(t.chrome)
-          .child(
-            h_flex().gap(7).flex_wrap().children(
-              STATUS_LIST.map((item) =>
-                h_flex().gap(2).items_center()
-                  .child(div().text_size(9.5).text_color(toneColor(t, item.tone)).child(item.icon))
-                  .child(div().text_size(9.5).text_color(t.dim).child(item.label))
-              )
-            )
-          )
-          .child(
-            h_flex().items_center().justify_between().text_size(10).text_color(t.dim)
-              .child("j/k 移动 · ↵ 学习 · a 加题 · r 复习")
-              .child(div().id("am-back-main").px(5).py(1).rounded(4).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => run("layout.switch", { name: "main" })).child("回默认视图"))
-          )
+          .child(h_flex().gap(7).flex_wrap().children(STATUS_LIST.map((item) => h_flex().gap(2).items_center().child(div().text_size(9.5).text_color(toneColor(t, item.tone)).child(item.icon)).child(div().text_size(9.5).text_color(t.dim).child(item.label)))))
+          .child(h_flex().items_center().justify_between().text_size(10).text_color(t.dim).child("j/k 移动 · ↵ 学习 · a 加题 · r 复习").child(div().id("am-back-main").px(5).py(1).rounded(4).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => run("layout.switch", { name: "main" })).child("回默认视图")))
       );
   }
 }

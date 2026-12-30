@@ -19,6 +19,7 @@ from augment.herdr import (
     ensure_herdr_mods_up_to_date,
     install_herdr_assets,
     open_study_in_herdr,
+    parse_agy_conversations,
     request_coach_summary_in_herdr,
     save_active_notes_in_herdr,
 )
@@ -165,6 +166,8 @@ def _make_fake_herdr_runner(state: dict):
             )
             return CommandOutput(0, json.dumps({"space": "sp1", "tab": tid, "pane": pane_id, "terminal": term_id}), "")
         if argv[:3] == ["herdr-app", "do", "terminal.open"]:
+            payload = json.loads(argv[3])
+            state.setdefault("opened_argvs", []).append(payload.get("argv"))
             term_id = f"t{state['next_term']}"
             state["next_term"] += 1
             pane_id = f"p-{term_id}"
@@ -174,6 +177,11 @@ def _make_fake_herdr_runner(state: dict):
                 {"address": term_id, "state": "live", "labels": {}, "foreground": {"name": "zsh"}, "status": {"state": "idle"}}
             )
             return CommandOutput(0, json.dumps({"pane": pane_id, "terminal": term_id}), "")
+        if len(argv) >= 3 and argv[1:3] == ["conversations", "list"]:
+            lines = ["ID                                    SIZE      MODIFIED          STATUS  TITLE"]
+            for conv in state.get("agy_conversations", []):
+                lines.append(f"{conv['id']}  512.0 KB  2026-12-30 13:00  {conv['status']:<6}  {conv['title']}")
+            return CommandOutput(0, "\n".join(lines) + "\n", "")
         if argv[:3] == ["herdr-app", "do", "pane.close"]:
             close_pane = argv[4]
             for tab in state["spaces"][0]["tabs"]:
@@ -331,3 +339,69 @@ def test_request_coach_summary_and_save_notes_before_complete(tmp_path: Path, mo
         # save_active_notes_in_herdr auto-saves Vim buffer cleanly before completion
         saved = save_active_notes_in_herdr(db, runner=fake_runner, sleep_fn=lambda _: None)
         assert r1.notes_terminal in saved
+
+
+def test_parse_agy_conversations_and_quest_session_binding_resume(tmp_path: Path, monkeypatch) -> None:
+    sample = (
+        "Saved conversations: 2 (total 2.1 MB)\n\n"
+        "ID                                    SIZE      MODIFIED          STATUS  TITLE\n"
+        "ea6e902c-8f9c-4c63-8897-b41879a00c6d  1.6 MB    2026-12-30 12:49  idle    Explain code agent steer\n"
+        "d84b08ec-9df5-4ed5-b9fb-54202ac60b43  512.0 KB  2026-12-30 13:01  active  Steer v2\n"
+    )
+    parsed = parse_agy_conversations(sample)
+    assert [(c.id, c.status) for c in parsed] == [
+        ("ea6e902c-8f9c-4c63-8897-b41879a00c6d", "idle"),
+        ("d84b08ec-9df5-4ed5-b9fb-54202ac60b43", "active"),
+    ]
+
+    herdr_home = tmp_path / "herdr-app"
+    monkeypatch.setenv("HERDR_APP_HOME", str(herdr_home))
+
+    u_pre = "00000000-0000-4000-8000-000000000001"
+    u_q1 = "11111111-1111-4000-8000-111111111111"
+    u_q2 = "22222222-2222-4000-8000-222222222222"
+
+    state: dict = {
+        "layout": "augment",
+        "spaces": [],
+        "hc_terminals": [],
+        "next_tab": 1,
+        "next_term": 1,
+        "agy_conversations": [{"id": u_pre, "status": "idle", "title": "Old unrelated"}],
+    }
+    fake_runner = _make_fake_herdr_runner(state)
+
+    with AugmentDB(home=tmp_path / "data") as db:
+        q1 = workflow.add_quest(db, question="First topic?", title="Topic One")
+        q2 = workflow.add_quest(db, question="Second topic?", title="Topic Two")
+
+        # 1. Launch q1 -> new session (`-i`), simulates agy creating u_q1
+        r1 = open_study_in_herdr(db, q1, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
+        assert r1.resumed_session_id is None
+        assert "-i " in state["opened_argvs"][-1][-1]
+        state["agy_conversations"].append({"id": u_q1, "status": "active", "title": "Topic One"})
+
+        # 2. Switch to q2 -> automatically captures & binds u_q1 to q1 BEFORE closing old Coach!
+        r2 = open_study_in_herdr(db, q2, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
+        assert r2.resumed_session_id is None
+        assert db.get_quest_session(q1.id, "agy") == u_q1
+        state["agy_conversations"][-1]["status"] = "idle"
+        state["agy_conversations"].append({"id": u_q2, "status": "active", "title": "Topic Two"})
+
+        # 3. Revisit q1 -> binds u_q2 to q2 AND resumes q1 via `--resume u_q1`!
+        r3 = open_study_in_herdr(db, q1, agent="agy", runner=fake_runner, sleep_fn=lambda _: None)
+        assert db.get_quest_session(q2.id, "agy") == u_q2
+        assert r3.resumed_session_id == u_q1
+        assert f"--resume {u_q1}" in state["opened_argvs"][-1][-1]
+        assert "-i " not in state["opened_argvs"][-1][-1]
+
+        # UI state reflects bound sessions
+        ui = db.build_ui_state()
+        q1_node = next(n for n in ui.quests if n.id == q1.id)
+        assert q1_node.has_coach_session is True
+        assert q1_node.coach_session_id == u_q1
+
+        # 4. Explicit `new_session=True` clears binding and launches fresh `-i`
+        r4 = open_study_in_herdr(db, q1, agent="agy", new_session=True, runner=fake_runner, sleep_fn=lambda _: None)
+        assert r4.resumed_session_id is None
+        assert "-i " in state["opened_argvs"][-1][-1]

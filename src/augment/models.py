@@ -163,6 +163,8 @@ class UiQuestNode(BaseModel):
     needs_rework: bool = False
     rework_card_ids: list[str] = Field(default_factory=list)
     study_minutes: int = 0
+    has_coach_session: bool = False
+    coach_session_id: str | None = None
     quest_dir: str
     quest_path: str
     notes_path: str
