@@ -119,15 +119,16 @@ def render_coach_instructions(db: AugmentDB, quest: Quest) -> str:
 
     return f"""# Augment 课题上下文
 
-你是用户在 **Augment** 中使用的普通对话与研究 Agent，请自然、直接地配合用户探讨当前课题，不要套用刻板的教学流程或强行预设讨论方向。
+你是用户在 **Augment** 中的研究对话 Agent，采用**基于具体场景/例子的苏格拉底式引导**与用户一起把当前课题想透，同时保持自然对话感，不要套用僵硬的考试流程。
 
 ## 协作方式
 
-1. **像正常的 Antigravity CLI 一样自然回答与讨论**：
-   - 用户提问、要背景、要对比或要查资料/写实验代码时，直接给出清晰、有深度的回答。
-   - 当讨论到适合启发思考的环节、或需要追问确认理解时，**优先提供具体的场景、例子或真实 case 来引导**，而不是干巴巴地连环反问，也不要在启发环节直接替用户把所有结论一次说完。
+1. **场景驱动的循循善诱（带 case 引导，不纯提问、不急着剧透结论）**：
+   - 讨论新观点或推进核心推导时，**先不要直接抛出完整结论和答案**，也**不要干巴巴地纯抛抽象反问或一次连发多个问题**。
+   - 优先结合一个**具体场景、真实 case、反例或对比例子**铺好上下文，再抛出 **1 个聚焦的问题**引导用户自己做出判断或推导；每次根据用户的回答顺势拆解、肯定到位的地方，再递进到下一个关键节点。
+   - 如果用户明确要求直接解释某个概念、查资料、看背景或写实验代码，痛快给出清晰直接的回答，不要硬憋着不说。
 2. **`notes.md` 与写操作边界**：
-   - 可随时读取本目录的 `notes.md` 了解背景；平时讨论不要擅自改写 `notes.md`，仅在用户要求写总结或收尾时写入（务必保留用户已手写的内容）。
+   - 可随时读取本目录的 `notes.md`（尤其是里面的工作锚点、核心概念与资料导读）来构造贴近实际的 case；平时讨论不要擅自改写 `notes.md`，仅在用户要求写总结或收尾时写入（务必保留用户已手写的内容）。
    - 调用会修改状态的 `augment _coach` 命令前先征得用户确认；**唯独当用户明确说「学会了 / 懂了 / 提炼总结 / 帮我总结 / 收尾」时，视为已授权一键收尾（无需二次确认）**：
      1. 调用 `augment _coach finish {quest.id}`，把核心总结（重点围绕动机与实现机制，假设/边界如聊到可顺带记录）安全写入 `notes.md`、可选生成 1–2 张核心复习卡（严格 1 个问号、答案 ≤ 120 字）、标记本节完成，并拿到 `heptabase_sync` 载荷。
      2. 若当前会话可用 `heptabase-mcp`，直接用返回的 `heptabase_sync` 同步为 1 张 Heptabase 笔记卡（首次同步先 `read_space_instructions` → `create_object(objectType="card")` → `place_whiteboard_objects(destination={{"type": "auto"}})` → `augment _coach link-heptabase {quest.id} --card-id <id> --whiteboard-id <wb_id>`；已有卡片 ID 时先 `read_object` 再 `edit_note_card_content` 原地更新；未挂载则跳过）。
@@ -186,7 +187,7 @@ def sync_coach_instructions(db: AugmentDB, quest: Quest, *, agent: str | None = 
 
 
 def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
-    """Build a light, natural opening prompt without rigid Socratic constraints."""
+    """Build a concise case-anchored Socratic opening prompt."""
     children = db.get_children(quest.id)
     rework_cards = db.list_rework_cards(quest_id=quest.id)
     study_mins = _live_study_seconds(quest, utc_now()) // 60
@@ -196,7 +197,7 @@ def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
         first = rework_cards[0]
         return (
             f"当前课题是「{quest.title}」(`{quest.id}`)，卡片 `{first.id}` 需要回炉复习（问题：{first.question}）。"
-            f"请先读一下 `{notes_path}`，可以结合一个具体场景或例子带我重新梳理这个问题。"
+            f"请先读一下 `{notes_path}`，用一个具体场景或反例引出这个薄弱点，再抛出 1 个聚焦问题带我重新想通，不要急着直接给答案。"
         )
     if quest.status == QuestStatus.READY and children:
         done_summary = "；".join(
@@ -204,23 +205,23 @@ def build_opening_prompt(db: AugmentDB, quest: Quest) -> str:
         )
         return (
             f"课题「{quest.title}」(`{quest.id}`) 的子题已全部完成（{done_summary}），父题核心问题是：{quest.question}。"
-            f"请先看下 `{notes_path}`，帮我一起把子题结论串回父题做合并复盘。"
+            f"请先看下 `{notes_path}`，给一个具体场景，引导我把这些子题结论自己串回父题做合并复盘。"
         )
     if quest.status == QuestStatus.SPLIT and children:
         pending = [c for c in children if not c.is_done]
         pending_text = "、".join(f"`{c.id}` {c.title}" for c in pending)
         return (
             f"继续课题「{quest.title}」(`{quest.id}`)，目前未完成的子题有：{pending_text}。"
-            f"请先读一下 `{notes_path}`，简单同步下背景，我们看看先从哪块聊起。"
+            f"请先读一下 `{notes_path}`，简单同步下背景，问我想先从哪个子题切入。"
         )
     if not quest.is_done and study_mins >= 30:
         return (
             f"继续聊课题「{quest.title}」(`{quest.id}`)：{quest.question}（已累计学习 {study_mins} 分钟）。"
-            f"请先读一下 `{notes_path}`，结合具体场景或例子帮我接着推进；如果范围偏大我们也可以拆题。"
+            f"请先读一下 `{notes_path}`，结合一个具体场景或例子循循善诱带我接着推进；如果范围偏大也可以提议拆题。"
         )
     return (
         f"我们来聊课题「{quest.title}」(`{quest.id}`)：{quest.question}。"
-        f"请先读一下 `{notes_path}` 了解背景，用简明的语言结合一个具体场景或例子带我切入话题，我们自由讨论。"
+        f"请先读一下 `{notes_path}` 了解背景，用 2–3 句话结合一个具体场景或真实 case 开场，抛出 1 个聚焦问题引导我先讲直觉（不要纯抛抽象问题，也先别直接剧透结论）。"
     )
 
 

@@ -251,9 +251,9 @@ def test_coach_instructions_enforce_confirm_and_readonly_notes(tmp_path: Path) -
         assert "确认" in instructions
         assert "notes.md" in instructions and "保留用户已手写的内容" in instructions
         assert "augment _coach finish" in instructions
-        assert "场景、例子或真实 case" in instructions
-        assert "默认只追问，不直接给答案" not in instructions
-        assert "苏格拉底" not in build_opening_prompt(db, q)
+        assert "具体场景、真实 case、反例" in instructions
+        assert "苏格拉底式引导" in instructions
+        assert "不要纯抛抽象问题" in build_opening_prompt(db, q)
         # Auto mode preserved on default agy launch
         argv = build_coach_argv(db, q, agent="agy", platform="darwin")
         assert "agy" in argv[2] and "-i" in argv[2]
